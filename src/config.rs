@@ -43,7 +43,6 @@ pub struct Settings {
     pub sleep_seconds: u64,
     pub round_robin_accounts: bool,
     pub sticky_chats_per_account: u64,
-    pub session_reuse: bool,
     pub round_robin_proxy: bool,
     pub sticky_uses_per_proxy: u64,
 }
@@ -68,7 +67,6 @@ struct RawSettings {
     sleep_seconds: Option<u64>,
     round_robin_accounts: Option<bool>,
     sticky_chats_per_account: Option<u64>,
-    session_reuse: Option<bool>,
     round_robin_proxy: Option<bool>,
     sticky_uses_per_proxy: Option<u64>,
 }
@@ -84,7 +82,6 @@ impl Default for Settings {
             sleep_seconds: 3600,
             round_robin_accounts: true,
             sticky_chats_per_account: 0,
-            session_reuse: true,
             round_robin_proxy: true,
             sticky_uses_per_proxy: 0,
         }
@@ -120,9 +117,6 @@ impl Config {
         }
         if let Some(value) = raw.settings.sticky_chats_per_account {
             config.settings.sticky_chats_per_account = value;
-        }
-        if let Some(value) = raw.settings.session_reuse {
-            config.settings.session_reuse = value;
         }
         if let Some(value) = raw.settings.round_robin_proxy {
             config.settings.round_robin_proxy = value;
@@ -172,7 +166,6 @@ mod tests {
         let config = Config::default();
         assert!(config.settings.round_robin_accounts);
         assert!(config.settings.round_robin_proxy);
-        assert!(config.settings.session_reuse);
         assert_eq!(config.settings.sticky_chats_per_account, 0);
         assert_eq!(config.settings.sticky_uses_per_proxy, 0);
     }
@@ -184,13 +177,12 @@ mod tests {
         let path = dir.join("config.json");
         std::fs::write(
             &path,
-            r#"{"settings": {"round_robin_accounts": false, "sticky_chats_per_account": 4, "session_reuse": false, "round_robin_proxy": false, "sticky_uses_per_proxy": 2}}"#,
+            r#"{"settings": {"round_robin_accounts": false, "sticky_chats_per_account": 4, "round_robin_proxy": false, "sticky_uses_per_proxy": 2}}"#,
         )
         .unwrap();
         let config = Config::from_path(&path).unwrap();
         assert!(!config.settings.round_robin_accounts);
         assert_eq!(config.settings.sticky_chats_per_account, 4);
-        assert!(!config.settings.session_reuse);
         assert!(!config.settings.round_robin_proxy);
         assert_eq!(config.settings.sticky_uses_per_proxy, 2);
         let _ = std::fs::remove_dir_all(&dir);
