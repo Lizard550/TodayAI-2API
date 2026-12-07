@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use crate::bridge::media::{self, Media};
 use crate::bridge::prompt::{compose, extract_text, Message};
 use crate::support::error::{AppError, AppResult};
 
@@ -8,6 +9,7 @@ pub struct MessagesRequest {
     pub prompt: String,
     pub stream: bool,
     pub max_tokens: u64,
+    pub media: Vec<Media>,
 }
 
 pub fn parse(body: &Value) -> AppResult<MessagesRequest> {
@@ -23,9 +25,15 @@ pub fn parse(body: &Value) -> AppResult<MessagesRequest> {
         }
     }
     let mut turns: Vec<Message> = Vec::new();
+    let mut media: Vec<Media> = Vec::new();
     for entry in messages {
         let role = entry.get("role").and_then(Value::as_str).unwrap_or("user");
-        let text = extract_text(entry.get("content").unwrap_or(&Value::Null));
+        let content = entry.get("content").unwrap_or(&Value::Null);
+        let text = extract_text(content);
+        let found = media::collect(content);
+        if !found.is_empty() {
+            media = found;
+        }
         turns.push(Message {
             role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
             text,
@@ -54,6 +62,7 @@ pub fn parse(body: &Value) -> AppResult<MessagesRequest> {
         prompt,
         stream,
         max_tokens,
+        media,
     })
 }
 
