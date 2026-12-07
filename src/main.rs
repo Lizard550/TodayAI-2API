@@ -30,6 +30,9 @@ struct Cli {
 enum Commands {
     Run,
     Probe,
+    Trace {
+        text: String,
+    },
     Key {
         #[command(subcommand)]
         action: KeyAction,
@@ -45,6 +48,10 @@ enum Commands {
     LoginPoll {
         #[arg(long)]
         code: String,
+    },
+    LoginCode {
+        #[arg(long)]
+        link: String,
     },
 }
 
@@ -75,6 +82,7 @@ async fn main() {
     match cli.command {
         Commands::Run => run_server().await,
         Commands::Probe => run_probe().await,
+        Commands::Trace { text } => run_trace(text).await,
         Commands::Key { action } => run_key(action).await,
         Commands::Login {
             email,
@@ -82,6 +90,7 @@ async fn main() {
             cookie,
         } => run_login(email, oauth, cookie).await,
         Commands::LoginPoll { code } => run_login_poll(code).await,
+        Commands::LoginCode { link } => run_login_code(link).await,
     }
 }
 
@@ -194,14 +203,16 @@ async fn run_login(email: Option<String>, oauth: bool, cookie: Option<String>) {
         return;
     }
     if oauth {
-        match auth::social_url(&crate::config::web_origin()).await {
-            Ok(link) => {
-                lg("The Google login link is ready and stays valid a few minutes");
-                println!("{}", link);
-                ly("After the browser login copy the session cookie and run login with cookie");
-            }
-            Err(err) => lr(&format!("The Google login link could not be created: {}", err)),
+        let verifier = crate::today::oauth::verifier();
+        let link = crate::today::oauth::authorize_url(&verifier);
+        let state = serde_json::json!({ "mode": "oauth", "verifier": verifier });
+        if let Err(err) = std::fs::write(LOGIN_STATE, state.to_string()) {
+            lr(&format!("The login state could not be written: {}", err));
+            return;
         }
+        lg("The Google login link is ready and stays valid a few minutes");
+        println!("{}", link);
+        ly("After the Google consent screen paste the callback link into login code");
         return;
     }
     let Some(email) = email else {
@@ -220,6 +231,50 @@ async fn run_login(email: Option<String>, oauth: bool, cookie: Option<String>) {
         }
         Err(err) => lr(&format!("The login code could not be sent: {}", err)),
     }
+}
+
+async fn run_login_code(link: String) {
+    let text = match std::fs::read_to_string(LOGIN_STATE) {
+        Ok(text) => text,
+        Err(_) => {
+            lr("No pending login state was found so run login with the oauth flag first");
+            return;
+        }
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let verifier = value.get("verifier").and_then(|item| item.as_str()).unwrap_or("");
+    if verifier.is_empty() {
+        lr("The pending login state carries no oauth verifier");
+        return;
+    }
+    let Some(code) = crate::today::oauth::code_from(&link) else {
+        lr("The callback link carries no authorization code");
+        return;
+    };
+    match crate::today::oauth::exchange(&code, verifier).await {
+        Ok(tokens) => {
+            let line = crate::today::oauth::encode(&tokens);
+            match append_line(Path::new(DATA_FILE), &line) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(LOGIN_STATE);
+                    lg("The google account token was stored in data.txt");
+                    ly("Restart the bridge so the new account joins the pool");
+                }
+                Err(err) => lr(&format!("The account could not be stored: {}", err)),
+            }
+        }
+        Err(err) => lr(&format!("The authorization code was not accepted: {}", err)),
+    }
+}
+
+fn append_line(path: &Path, line: &str) -> Result<(), String> {
+    let mut text = std::fs::read_to_string(path).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
+    text.push('\n');
+    std::fs::write(path, text).map_err(|err| format!("data.txt could not be written: {}", err))
 }
 
 async fn run_login_poll(code: String) {
@@ -251,24 +306,35 @@ async fn run_login_poll(code: String) {
 
 fn load_accounts(client: &Client) -> Result<Vec<Arc<Account>>, String> {
     let text = std::fs::read_to_string(DATA_FILE).unwrap_or_default();
-    let cookies = auth::accounts_from_data(&text);
-    if cookies.is_empty() {
+    let mut rows: Vec<String> = Vec::new();
+    for row in text.lines() {
+        let line = row.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        rows.push(line.to_string());
+    }
+    if rows.is_empty() {
         return Err(String::from(
             "File data.txt is empty and holds no initData string",
         ));
     }
     let mut out = Vec::new();
-    for (index, cookie) in cookies.iter().enumerate() {
+    for (index, row) in rows.iter().enumerate() {
         let proxy = client.proxy_for(index);
         if let Some(url) = proxy.as_deref() {
             ly(&format!("Using proxy {}", crate::net::mask_url(url)));
         }
-        let account = Account::new(
-            cookie.clone(),
-            auth::device_id(cookie),
-            String::new(),
-            proxy,
-        );
+        let account = match crate::today::oauth::decode(row) {
+            Some(tokens) => {
+                let seed = format!("oauth{}", index);
+                Account::from_tokens(tokens, auth::device_id(&seed), proxy)
+            }
+            None => {
+                let cookie = auth::normalise_cookie(row);
+                Account::new(cookie.clone(), auth::device_id(&cookie), String::new(), proxy)
+            }
+        };
         out.push(Arc::new(account));
     }
     Ok(out)
@@ -314,6 +380,84 @@ async fn resolve_accounts(client: &Client, accounts: Vec<Arc<Account>>) -> Vec<A
         out.push(Arc::new(ready));
     }
     out
+}
+
+async fn run_trace(text: String) {
+    support::banner::print_banner();
+    let (_, client) = match build_client().await {
+        Ok(pair) => pair,
+        Err(err) => {
+            lr(&err);
+            std::process::exit(1);
+        }
+    };
+    let accounts = match load_accounts(&client) {
+        Ok(accounts) => accounts,
+        Err(err) => {
+            lr(&err);
+            std::process::exit(1);
+        }
+    };
+    let ready = resolve_accounts(&client, accounts).await;
+    let Some(account) = ready.first().cloned() else {
+        lr("No account answered so nothing can be traced");
+        std::process::exit(1);
+    };
+    lg(&format!("Tracing one turn on account {}", account.masked()));
+    let before = client.history(&account, "main", 24).await.unwrap_or_default();
+    ly(&format!("The chat shows {} messages before the turn", before.len()));
+    let turn = match client.send(&account, &text, None).await {
+        Ok(turn) => turn,
+        Err(err) => {
+            lr(&format!("The send call was refused and {}", err));
+            std::process::exit(1);
+        }
+    };
+    lg(&format!(
+        "The send answer carried conversation {} and message {}",
+        short(&turn.conversation_id),
+        short(&turn.user_message_id)
+    ));
+    match turn.initial.as_ref() {
+        Some(seed) => lg(&format!(
+            "The send answer already held {} characters in state {}",
+            seed.text().chars().count(),
+            seed.state
+        )),
+        None => ly("The send answer held no message of its own"),
+    }
+    for round in 1..=6 {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        match client.history(&account, &turn.conversation_id, 24).await {
+            Ok(items) => {
+                let mut line = format!("Poll {} read {} messages", round, items.len());
+                for item in items.iter().rev().take(3) {
+                    line.push_str(&format!(
+                        " | {} {} final={} textlen={} id={}",
+                        item.role,
+                        item.state,
+                        item.is_final,
+                        item.text().chars().count(),
+                        short(&item.id)
+                    ));
+                }
+                lg(&line);
+            }
+            Err(err) => lr(&format!("Poll {} failed and {}", round, err)),
+        }
+    }
+    lg("The trace finished");
+}
+
+fn short(value: &str) -> String {
+    if value.is_empty() {
+        return String::from("empty");
+    }
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 12 {
+        return value.to_string();
+    }
+    format!("{}...", chars[..10].iter().collect::<String>())
 }
 
 async fn build_client() -> Result<(Config, Client), String> {
@@ -390,10 +534,8 @@ async fn run_server() {
         }
     };
     ly(&format!("Loaded {} session cookie account entries", accounts.len()));
-    let accounts = resolve_accounts(&client, accounts).await;
-    if accounts.is_empty() {
-        ly("The pool is empty so open the panel and add an account");
-    }
+    let client = Arc::new(client);
+    let empty = accounts.is_empty();
     let ledger = match Ledger::load(Path::new(KEYS_FILE)) {
         Ok(ledger) => ledger,
         Err(err) => {
@@ -406,10 +548,22 @@ async fn run_server() {
     }
     let state = Arc::new(bridge::server::BridgeState::new(
         Arc::new(config.clone()),
-        Arc::new(client),
-        accounts,
+        client.clone(),
+        Vec::new(),
         Arc::new(ledger),
     ));
+    if empty {
+        ly("The pool is empty so open the panel and add an account");
+    }
+    {
+        let boot = state.clone();
+        let resolver = client.clone();
+        tokio::spawn(async move {
+            let ready = resolve_accounts(&resolver, accounts).await;
+            let mut pool = boot.pool.write().await;
+            *pool = ready;
+        });
+    }
     let app = bridge::server::router(state);
     let addr = format!("{}:{}", crate::config::bind_host(), config.bridge.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -431,7 +585,8 @@ async fn run_server() {
             std::process::exit(0);
         }
     });
-    if let Err(err) = axum::serve(listener, app).await {
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    if let Err(err) = axum::serve(listener, service).await {
         lr(&format!("The bridge server stopped unexpectedly: {}", err));
     }
     let _ = DEFAULT_PORT;
