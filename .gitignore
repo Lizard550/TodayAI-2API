@@ -4,5 +4,6 @@ login-state.json
 data.txt
 proxy.txt
 requests.jsonl
+database/
 *.log
 *.zip
