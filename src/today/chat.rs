@@ -1,6 +1,10 @@
 
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+use crate::bridge::media::{self, Media};
+use crate::config;
 
 use crate::support::error::{AppError, AppResult};
 use crate::today::client::{unwrap_data, Account, Client};
@@ -187,12 +191,143 @@ fn pick(value: &Value, keys: &[&str]) -> String {
     String::new()
 }
 
+fn guess_mime(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".png") {
+        return String::from("image/png");
+    }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        return String::from("image/jpeg");
+    }
+    if lower.ends_with(".webp") {
+        return String::from("image/webp");
+    }
+    if lower.ends_with(".gif") {
+        return String::from("image/gif");
+    }
+    if lower.ends_with(".pdf") {
+        return String::from("application/pdf");
+    }
+    if lower.ends_with(".md") {
+        return String::from("text/markdown");
+    }
+    if lower.ends_with(".txt") || lower.ends_with(".log") {
+        return String::from("text/plain");
+    }
+    String::from("application/octet-stream")
+}
+
 impl Client {
+    async fn pull(&self, account: &Account, url: &str) -> AppResult<Vec<u8>> {
+        let response = self
+            .http_for(account)
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| AppError::http(format!("the attachment could not be downloaded: {}", err)))?;
+        if !response.status().is_success() {
+            return Err(AppError::upstream(format!(
+                "the attachment download answered {}",
+                response.status().as_u16()
+            )));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|err| AppError::http(format!("the attachment could not be read: {}", err)))?;
+        Ok(bytes.to_vec())
+    }
+
+    pub async fn upload(&self, account: &Account, media: &Media) -> AppResult<Value> {
+        let bytes = match (&media.data, &media.url) {
+            (Some(bytes), _) => bytes.clone(),
+            (None, Some(url)) => self.pull(account, url).await?,
+            _ => return Err(AppError::upstream(String::from("the attachment carries no bytes"))),
+        };
+        if bytes.is_empty() {
+            return Err(AppError::upstream(String::from("the attachment is empty")));
+        }
+        if bytes.len() > media::MAX_UPLOAD {
+            return Err(AppError::denied(String::from("the attachment is larger than 20 MB")));
+        }
+        let mime = if media.mime.is_empty() { guess_mime(&media.name) } else { media.mime.clone() };
+        let mut refreshed = false;
+        loop {
+            let token = self.token(account).await?;
+            let mut headers = self.base_headers(false);
+            self.app_headers(account, &mut headers);
+            if let Ok(value) = HeaderValue::from_str(&format!("Bearer {}", token)) {
+                headers.insert(AUTHORIZATION, value);
+            }
+            if !account.uid.is_empty() {
+                if let Ok(value) = HeaderValue::from_str(&account.uid) {
+                    headers.insert("X-User-Id", value);
+                }
+            }
+            let part = reqwest::multipart::Part::bytes(bytes.clone())
+                .file_name(media.name.clone())
+                .mime_str(&mime)
+                .map_err(|err| AppError::http(format!("the attachment could not be prepared: {}", err)))?;
+            let url = format!("{}/v1/files", config::api_origin());
+            let response = self
+                .http_for(account)
+                .post(&url)
+                .headers(headers)
+                .multipart(reqwest::multipart::Form::new().part("file", part))
+                .send()
+                .await
+                .map_err(|err| AppError::http(format!("the upload failed: {}", err)))?;
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap_or_default();
+            if status == 401 && !refreshed {
+                refreshed = true;
+                account.drop_token();
+                continue;
+            }
+            if status >= 400 {
+                return Err(AppError::upstream(format!("the upload api refused the file with status {}", status)));
+            }
+            let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+            let data = unwrap_data(&value);
+            let file = data.get("file").cloned().unwrap_or_else(|| data.clone());
+            if file.get("fileRef").is_none() {
+                return Err(AppError::upstream(String::from("the upload api returned no file reference")));
+            }
+            return Ok(file);
+        }
+    }
+
     pub async fn send(&self, account: &Account, text: &str, conversation_id: Option<&str>) -> AppResult<Turn> {
+        self.send_with(account, text, conversation_id, &[]).await
+    }
+
+    pub async fn send_with(
+        &self,
+        account: &Account,
+        text: &str,
+        conversation_id: Option<&str>,
+        uploads: &[Value],
+    ) -> AppResult<Turn> {
         let client_message_id = Uuid::new_v4().to_string();
         let part_id = Uuid::new_v4().to_string();
+        let mut parts: Vec<Value> = vec![json!({ "id": part_id, "type": "text", "text": text })];
+        for item in uploads {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("file");
+            let part_type = if kind == "image" {
+                "image"
+            } else if kind == "voice" {
+                "voice"
+            } else {
+                "file"
+            };
+            parts.push(json!({
+                "id": Uuid::new_v4().to_string(),
+                "type": part_type,
+                "uploadedFile": item,
+            }));
+        }
         let mut body = json!({
-            "body": { "parts": [ { "id": part_id, "type": "text", "text": text } ] },
+            "body": { "parts": parts },
             "clientMessageId": client_message_id,
         });
         let conversation = conversation_id.unwrap_or("main").to_string();
@@ -304,6 +439,7 @@ fn owns_turn(item: &CanonicalMessage, turn: &Turn) -> bool {
             && item.reply_to == turn.user_message_id)
 }
 
+#[allow(dead_code)]
 pub fn pick_answer(
     items: &[CanonicalMessage],
     turn: &Turn,
@@ -379,6 +515,52 @@ fn choose(
         }
     }
     best.map(|item| item.3)
+}
+
+
+pub fn answers(items: &[CanonicalMessage], turn: &Turn) -> Vec<CanonicalMessage> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let total = items.len();
+    let newest = items[0].created_at;
+    let oldest = items[total - 1].created_at;
+    let descending = newest > 0 && oldest > 0 && newest > oldest;
+    let anchor = items.iter().position(|item| {
+        (!item.client_message_id.is_empty() && item.client_message_id == turn.client_message_id)
+            || (!turn.user_message_id.is_empty() && item.id == turn.user_message_id)
+    });
+    let mut picked: Vec<(i64, usize, CanonicalMessage)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if !is_assistant(&item.role) || item.text().is_empty() {
+            continue;
+        }
+        let owns = owns_turn(item, turn);
+        let after_anchor = match anchor {
+            Some(position) => {
+                if descending {
+                    index < position
+                } else {
+                    index > position
+                }
+            }
+            None => true,
+        };
+        if !owns && !after_anchor {
+            continue;
+        }
+        picked.push((item.created_at, index, item.clone()));
+    }
+    picked.sort_by(|left, right| {
+        if left.0 != right.0 {
+            left.0.cmp(&right.0)
+        } else if descending {
+            right.1.cmp(&left.1)
+        } else {
+            left.1.cmp(&right.1)
+        }
+    });
+    picked.into_iter().map(|item| item.2).collect()
 }
 
 pub fn is_echo(text: &str, prompt: &str) -> bool {
