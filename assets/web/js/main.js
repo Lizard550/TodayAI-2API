@@ -116,7 +116,8 @@
             '<div class="track" id="rq-track"><div class="fill" id="rq-fill" style="width:0%"></div></div>' +
           '</div>' +
           '<div class="rail-foot"><button class="btn btn-ghost btn-block" data-act="lock">' +
-            UI.icon('lock') + 'Lock</button></div>' +
+            UI.icon('lock') + 'Lock</button>' +
+            '<div class="rail-build" id="rail-build"></div></div>' +
         '</aside>' +
         '<main class="main" id="main"></main>' +
       '</div>';
@@ -195,6 +196,8 @@
     });
     const val = document.getElementById('rq-val');
     const fill = document.getElementById('rq-fill');
+    const stamp = document.getElementById('rail-build');
+    if (stamp && s.info) stamp.textContent = 'build ' + s.info.build + ' · v' + s.info.version;
     if (val && fill) {
       const total = s.info.accounts || 0;
       const usable = s.info.usable || 0;
