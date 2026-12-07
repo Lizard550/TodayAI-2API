@@ -176,3 +176,25 @@ repository also ships a mock upstream for the test run.
 - never write the cookie or the token anywhere except `data.txt` and the token cache
 - keep the polling constants in `config.rs`, not in the handler
 - a new endpoint gets a probe command in `run.sh probe` before it gets a feature
+
+## Files and media
+
+Uploading a file takes two calls.
+
+1. `POST /v1/files` with `multipart/form-data` and a single field named `file`. The answer carries `data.file` with `id`, `url`, `fileRef` (`fileId`, `versionId`), `path`, `storagePath`, `downloadUrl`, `filename`, `mimeType`, `size` and `type`.
+2. `POST /v1/messages` with a part that holds the whole upload object:
+
+```json
+{
+  "body": {
+    "parts": [
+      { "id": "<uuid>", "type": "text", "text": "what is in this picture" },
+      { "id": "<uuid>", "type": "image", "uploadedFile": { "id": "nd_x", "url": "https://api.today.ai/v1/files/nd_x/versions/ver_y", "fileRef": { "fileId": "nd_x", "versionId": "ver_y" }, "filename": "red.png", "mimeType": "image/png", "size": 132, "type": "image", "downloadUrl": "https://api.today.ai/v1/files/nd_x/versions/ver_y" } }
+    ]
+  },
+  "clientMessageId": "<uuid>",
+  "isMainChat": true
+}
+```
+
+The part type is one of `text`, `image`, `file` and `voice`. A media part without the `uploadedFile` object is rejected with `400 Invalid request`. The plan limit is 20 MB per file. The stored `type` decides how the model reads it: `image`, `text`, `pdf`, `file` or `voice`.
