@@ -261,7 +261,7 @@ impl Client {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
             if status == StatusCode::NOT_FOUND {
-                last = format!("no token endpoint answered at {}", endpoint);
+                last = String::from("no token endpoint answered");
                 continue;
             }
             if !status.is_success() {
