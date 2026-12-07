@@ -8,6 +8,7 @@ pub enum AppError {
     Io(String),
     Upstream(String),
     Auth(String),
+    Denied(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -21,6 +22,7 @@ impl fmt::Display for AppError {
             AppError::Json(msg) => write!(f, "{}", msg),
             AppError::Io(msg) => write!(f, "{}", msg),
             AppError::Auth(msg) => write!(f, "{}", msg),
+            AppError::Denied(msg) => write!(f, "{}", msg),
         }
     }
 }
@@ -50,5 +52,13 @@ impl AppError {
 
     pub fn auth(msg: String) -> Self {
         AppError::Auth(msg)
+    }
+
+    pub fn denied(msg: String) -> Self {
+        AppError::Denied(msg)
+    }
+
+    pub fn is_denied(&self) -> bool {
+        matches!(self, AppError::Denied(_))
     }
 }
