@@ -1,0 +1,14 @@
+{
+  "settings": {
+    "sleep_seconds": 3600,
+    "round_robin_accounts": false,
+    "sticky_chats_per_account": 0,
+    "session_reuse": true,
+    "round_robin_proxy": true,
+    "sticky_uses_per_proxy": 1
+  },
+  "bridge": {
+    "port": 8787
+  },
+  "admin_key": "123456"
+}
