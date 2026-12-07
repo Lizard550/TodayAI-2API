@@ -113,12 +113,17 @@ impl BridgeState {
         };
         let mut out = Vec::new();
         if let Some(account) = first {
-            if let Ok(models) = self.client.models(&account).await {
-                out = models;
+            if let Ok(pricing) = self.client.pricing(&account).await {
+                out = pricing.options.iter().map(|item| item.id.clone()).collect();
+            }
+            if out.is_empty() {
+                if let Ok(models) = self.client.models(&account).await {
+                    out = models;
+                }
             }
         }
         if out.is_empty() {
-            out.push(String::from("today-auto"));
+            out = crate::support::consts::MODELS.iter().map(|id| id.to_string()).collect();
         }
         let mut cache = self.models.lock().unwrap();
         cache.0 = out.clone();
@@ -329,7 +334,12 @@ fn start_turn(
             }
         }
         let Some(account) = account else {
-            let _ = tx.send(TurnEvent::Failed(last)).await;
+            let message = if skip.is_empty() {
+                String::from("the account is cooling down, try again in a moment")
+            } else {
+                last
+            };
+            let _ = tx.send(TurnEvent::Failed(message)).await;
             return;
         };
         let seen: Vec<String> = Vec::new();
@@ -628,7 +638,12 @@ async fn chat_completions(
                 );
             }
             TurnEvent::Failed(err) => {
-                let message = clean_text(&err, "the turn failed");
+                let denied = err.strip_prefix(DENIED_TAG);
+                let message = match denied {
+                    Some(text) => text.trim().to_string(),
+                    None => clean_text(&err, "the turn failed"),
+                };
+                let code = if denied.is_some() { 400 } else { 502 };
                 frames.push(Event::default().data(json!({ "error": { "message": message } }).to_string()));
                 frames.push(Event::default().data("[DONE]"));
                 note(
@@ -636,7 +651,7 @@ async fn chat_completions(
                     stream_key.clone(),
                     "/v1/chat/completions",
                     &stream_model,
-                    502,
+                    code,
                     0,
                     started,
                     &stream_headers,
