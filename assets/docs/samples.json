@@ -38,9 +38,9 @@
     "title": "List models",
     "method": "GET",
     "path": "/v1/models",
-    "note": "The list follows the plan of the account in use, so it grows when the plan grows.",
+    "note": "The list matches the models the Today app offers on this plan.",
     "curl": "curl http://localhost:8787/v1/models \\\n  -H \"Authorization: Bearer tb_live\"",
-    "response": "{\n  \"object\": \"list\",\n  \"data\": [\n    {\n      \"id\": \"qwen3.8-flash\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"glm-5.3\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    }\n  ]\n}"
+    "response": "{\n  \"object\": \"list\",\n  \"data\": [\n    {\n      \"id\": \"qwen3.8-flash\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"glm-5.3-flash\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"glm-5.3\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"deepseek-v4.1-flash\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"gpt-6-luna\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"gpt-6.1-sol\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"claude-sonnet-5-5\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"claude-opus-5-5\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    }\n  ]\n}"
   },
   {
     "id": "health",
