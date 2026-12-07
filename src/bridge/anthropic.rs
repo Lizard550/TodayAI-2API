@@ -61,6 +61,7 @@ pub fn message(
     id: &str,
     model: &str,
     text: &str,
+    reasoning: &str,
     max_tokens: u64,
     input_tokens: u64,
     output_tokens: u64,
@@ -70,7 +71,7 @@ pub fn message(
         "type": "message",
         "role": "assistant",
         "model": model,
-        "content": [{ "type": "text", "text": text }],
+        "content": content_blocks(text, reasoning),
         "stop_reason": "end_turn",
         "stop_sequence": Value::Null,
         "usage": {
@@ -79,6 +80,15 @@ pub fn message(
             "max_tokens": max_tokens
         }
     })
+}
+
+fn content_blocks(text: &str, reasoning: &str) -> Value {
+    let mut blocks: Vec<Value> = Vec::new();
+    if !reasoning.is_empty() {
+        blocks.push(json!({ "type": "thinking", "thinking": reasoning, "signature": "" }));
+    }
+    blocks.push(json!({ "type": "text", "text": text }));
+    Value::Array(blocks)
 }
 
 pub fn message_start(id: &str, model: &str, max_tokens: u64) -> Value {
@@ -168,7 +178,7 @@ mod tests {
 
     #[test]
     fn the_message_shape_follows_the_anthropic_contract() {
-        let value = message("msg_1", "today-auto", "hello", 1024, 5, 1);
+        let value = message("msg_1", "today-auto", "hello", "", 1024, 5, 1);
         assert_eq!(value["type"], "message");
         assert_eq!(value["content"][0]["text"], "hello");
         assert_eq!(value["usage"]["input_tokens"], 5);
