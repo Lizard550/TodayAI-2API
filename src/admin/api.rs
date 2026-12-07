@@ -64,6 +64,8 @@ pub fn router(state: Arc<BridgeState>) -> Router {
         .route("/admin/login/otp", post(send_otp))
         .route("/admin/login/verify", post(verify_otp))
         .route("/admin/login/social", post(social_link))
+        .route("/admin/login/oauth", post(oauth_link))
+        .route("/admin/login/code", post(oauth_code))
         .route("/admin/state", get(state_report))
         .route("/admin/logs", get(list_logs).delete(clear_logs))
         .with_state(state)
@@ -379,6 +381,75 @@ async fn social_link(State(state): State<Arc<BridgeState>>, headers: HeaderMap) 
         Ok(link) => Json(json!({ "link": link })).into_response(),
         Err(err) => bad(&clean_text(&err.to_string(), "the link could not be created")),
     }
+}
+
+async fn oauth_link(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    let verifier = crate::today::oauth::verifier();
+    let link = crate::today::oauth::authorize_url(&verifier);
+    *state.pending.lock().unwrap() = Some(verifier);
+    Json(json!({ "link": link })).into_response()
+}
+
+async fn oauth_code(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    let raw = body.get("link").and_then(Value::as_str).unwrap_or("").trim();
+    let Some(code) = crate::today::oauth::code_from(raw) else {
+        return bad("the callback link carries no authorization code");
+    };
+    let verifier = match state.pending.lock().unwrap().clone() {
+        Some(value) => value,
+        None => return bad("no oauth login was started so open the link first"),
+    };
+    let tokens = match crate::today::oauth::exchange(&code, &verifier).await {
+        Ok(tokens) => tokens,
+        Err(err) => {
+            return bad(&clean_text(&err.to_string(), "the code was not accepted"));
+        }
+    };
+    *state.pending.lock().unwrap() = None;
+    match store_tokens(&state, tokens).await {
+        Ok(label) => Json(json!({ "saved": true, "label": label })).into_response(),
+        Err(err) => bad(&err),
+    }
+}
+
+async fn store_tokens(
+    state: &BridgeState,
+    tokens: crate::today::oauth::Tokens,
+) -> Result<String, String> {
+    let proxy = {
+        let pool = state.pool.read().await;
+        state.client.proxy_for(pool.len())
+    };
+    let seed = format!("oauth{}", crate::admin::keys::now_secs());
+    let candidate = Account::from_tokens(tokens.clone(), auth::device_id(&seed), proxy.clone());
+    let uid = auth::resolve_uid(&state.client, &candidate)
+        .await
+        .map_err(|err| clean_text(&err.to_string(), "the token could not be verified"))?;
+    let ready = Arc::new(Account::from_tokens_with_uid(
+        tokens,
+        candidate.device_id.clone(),
+        uid,
+        proxy,
+    ));
+    let label = ready.masked();
+    {
+        let mut pool = state.pool.write().await;
+        pool.push(ready);
+    }
+    auth::rewrite_accounts(std::path::Path::new(crate::support::consts::DATA_FILE), &state.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(label)
 }
 
 async fn list_logs(
