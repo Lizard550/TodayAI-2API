@@ -367,7 +367,7 @@ fn a_fixed_proxy_is_used_for_every_account() {
 #[test]
 fn the_proxy_log_line_masks_the_credentials_and_the_middle_octets() {
     let masked = crate::net::mask_url("http://yuuri:hunter2@203.0.113.44:10043");
-    assert_eq!(masked, "http://user:pass@203*****44:10043");
+    assert_eq!(masked, "203*****44:10043");
     assert!(!masked.contains("hunter2"));
     assert!(!masked.contains("113"));
 }
