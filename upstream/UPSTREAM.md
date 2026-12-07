@@ -129,15 +129,22 @@ closed as a stop with the text so far, otherwise it fails with a timeout.
 ## Model selection
 
 ```
-GET  /v1/pricing/status
-PUT  /v1/pricing/model-option   { "optionId": "<id>" }
-GET  /v1/llm/models
+GET /v1/model-services/catalog
+GET /v1/model-services/selection
+PUT /v1/model-services/selection   { "optionId": "model.<id>" }
+GET /v1/pricing/status
+GET /v1/llm/models
 ```
 
-The status endpoint returns `plan`, `modelOptions.selectedOptionId` and
-`modelOptions.options`. A client model name is matched against the option list
-after stripping known prefixes (`today-`, `model.`, `mode.`), and the option is
-selected before the turn starts. `today-auto` leaves the account as it is.
+The catalog is the real list the app shows: eight official options, each with a
+`disabled` flag that marks the models the free plan cannot pick. Selection is
+read from `selection.optionId` and written with a plain `PUT` of `optionId`.
+The pricing endpoints only cover plan and quota; they cannot switch a model.
+
+A client model name is matched against the catalog after stripping known
+prefixes (`today-`, `model.`, `mode.`). A disabled option, or a switch the
+server refuses, ends the turn with a 400 so the caller never gets an answer
+from the wrong model.
 
 The plan label (`free`, `pro`, ...) is shown in the panel and cached for two
 minutes. Model lists are cached for five.
