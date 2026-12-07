@@ -17,7 +17,7 @@ pub fn mask_url(url: &str) -> String {
 impl Proxy {
     pub fn masked(&self) -> String {
         let Some(after_scheme) = self.url.split("://").nth(1) else {
-            return String::from("http://user:pass@***:***");
+            return String::from("***");
         };
         let after_at = after_scheme.rsplit('@').next().unwrap_or(after_scheme);
         let (host, port) = match after_at.rsplit_once(':') {
@@ -33,9 +33,9 @@ impl Proxy {
             String::from("***")
         };
         if port.is_empty() {
-            format!("http://user:pass@{}:***", hidden)
+            hidden
         } else {
-            format!("http://user:pass@{}:{}", hidden, port)
+            format!("{}:{}", hidden, port)
         }
     }
 }
