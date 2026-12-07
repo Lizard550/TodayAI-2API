@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -23,7 +23,7 @@ use crate::admin::logs::{Entry, Logs};
 use crate::bridge::anthropic;
 use crate::bridge::openai;
 use crate::support::log::clean_text;
-use crate::today::chat::{common_prefix, pick_reply};
+use crate::today::chat::{common_prefix, is_echo, pick_answer, pick_latest};
 use crate::today::client::Account;
 use crate::today::Client;
 
@@ -39,7 +39,7 @@ pub struct BridgeState {
     plan: Mutex<(String, Option<Instant>)>,
     cursor: AtomicUsize,
     sticky: Mutex<HashMap<String, (usize, u64)>>,
-    chats: Mutex<HashMap<String, String>>,
+    pub pending: Mutex<Option<String>>,
 }
 
 impl BridgeState {
@@ -63,7 +63,7 @@ impl BridgeState {
             plan: Mutex::new((String::new(), None)),
             cursor: AtomicUsize::new(0),
             sticky: Mutex::new(HashMap::new()),
-            chats: Mutex::new(HashMap::new()),
+            pending: Mutex::new(None),
         }
     }
 
@@ -163,6 +163,7 @@ impl BridgeState {
 
 pub enum TurnEvent {
     Delta(String),
+    Reasoning(String),
     Done(String),
     Failed(String),
 }
@@ -176,6 +177,7 @@ pub fn router(state: Arc<BridgeState>) -> Router {
         .route("/v1/messages", post(messages))
         .route("/v1/messages/count_tokens", post(count_tokens))
         .with_state(state.clone())
+        .layer(axum::middleware::from_fn(peer_ip))
         .layer(CorsLayer::permissive())
         .merge(crate::admin::api::router(state.clone()))
         .merge(crate::admin::web::router())
@@ -311,13 +313,8 @@ fn start_turn(
             let _ = tx.send(TurnEvent::Failed(last)).await;
             return;
         };
-        let bound = if state.settings.session_reuse {
-            state.chats.lock().unwrap().get(&secret).cloned()
-        } else {
-            state.chats.lock().unwrap().remove(&secret);
-            None
-        };
-        let turn = match state.client.send(&account, &prompt, bound.as_deref()).await {
+        let seen: Vec<String> = Vec::new();
+        let turn = match state.client.send(&account, &prompt, None).await {
             Ok(turn) => turn,
             Err(err) => {
                 account.cool_down(30);
@@ -329,7 +326,23 @@ fn start_turn(
         let interval = Duration::from_millis(crate::config::POLL_INTERVAL_MS);
         let deadline = Instant::now() + Duration::from_secs(crate::config::POLL_TIMEOUT_SECS);
         let mut last = String::new();
+        if let Some(seed) = turn.initial.clone() {
+            let text = seed.text();
+            let answered = seed.role.is_empty() || seed.role.to_lowercase().contains("assist");
+            if !text.is_empty() && answered && !is_echo(&text, &prompt) {
+                if tx.send(TurnEvent::Delta(text.clone())).await.is_err() {
+                    return;
+                }
+                last = text;
+                if seed.is_complete() {
+                    let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                    let _ = tx.send(TurnEvent::Done(last)).await;
+                    return;
+                }
+            }
+        }
         let mut misses = 0u32;
+        let mut sent_reasoning = false;
         loop {
             match state
                 .client
@@ -337,7 +350,21 @@ fn start_turn(
                 .await
             {
                 Ok(items) => {
-                    if let Some(message) = pick_reply(&items, &turn) {
+                    if let Some(message) = pick_answer(&items, &turn, &seen) {
+                        if is_echo(&message.text(), &prompt) {
+                            misses = 0;
+                            tokio::time::sleep(interval).await;
+                            continue;
+                        }
+                        if !sent_reasoning {
+                            let reasoning = message.reasoning_text();
+                            if !reasoning.is_empty()
+                                && tx.send(TurnEvent::Reasoning(reasoning)).await.is_err()
+                            {
+                                return;
+                            }
+                            sent_reasoning = true;
+                        }
                         let text = message.text();
                         let common = common_prefix(&last, &text);
                         if text.len() > common {
@@ -352,13 +379,6 @@ fn start_turn(
                         last = text;
                         if message.is_complete() && !last.is_empty() {
                             let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
-                            if state.settings.session_reuse {
-                                state
-                                    .chats
-                                    .lock()
-                                    .unwrap()
-                                    .insert(secret.clone(), turn.conversation_id.clone());
-                            }
                             let _ = tx.send(TurnEvent::Done(last)).await;
                             return;
                         }
@@ -373,6 +393,16 @@ fn start_turn(
                 }
             }
             if Instant::now() >= deadline {
+                if last.is_empty() {
+                    if let Ok(items) = state.client.history(&account, &turn.conversation_id, 24).await {
+                        if let Some(message) = pick_latest(&items, &turn, &seen) {
+                            let text = message.text();
+                            if !text.is_empty() && !is_echo(&text, &prompt) {
+                                last = text;
+                            }
+                        }
+                    }
+                }
                 if last.is_empty() {
                     let _ = tx
                         .send(TurnEvent::Failed(String::from(
@@ -395,16 +425,31 @@ fn estimate_tokens(text: &str) -> u64 {
     (text.chars().count() as u64 / 4).max(1)
 }
 
-async fn collect(mut rx: mpsc::Receiver<TurnEvent>) -> Result<String, String> {
+async fn collect(mut rx: mpsc::Receiver<TurnEvent>) -> Result<(String, String), String> {
     let mut out = String::new();
+    let mut reasoning = String::new();
     while let Some(event) = rx.recv().await {
         match event {
             TurnEvent::Delta(text) => out.push_str(&text),
-            TurnEvent::Done(text) => return Ok(text),
+            TurnEvent::Reasoning(text) => reasoning.push_str(&text),
+            TurnEvent::Done(text) => return Ok((text, reasoning)),
             TurnEvent::Failed(err) => return Err(err),
         }
     }
-    Ok(out)
+    Ok((out, reasoning))
+}
+
+async fn peer_ip(
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if let Some(ConnectInfo(addr)) = peer {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&addr.ip().to_string()) {
+            request.headers_mut().insert("x-peer-ip", value);
+        }
+    }
+    next.run(request).await
 }
 
 fn client_ip(headers: &HeaderMap) -> String {
@@ -421,7 +466,12 @@ fn client_ip(headers: &HeaderMap) -> String {
             return String::from(value.trim());
         }
     }
-    String::from("local")
+    if let Some(value) = headers.get("x-peer-ip").and_then(|item| item.to_str().ok()) {
+        if !value.trim().is_empty() {
+            return String::from(value.trim());
+        }
+    }
+    String::from("unknown")
 }
 
 fn user_agent(headers: &HeaderMap) -> String {
@@ -495,8 +545,8 @@ async fn chat_completions(
     );
     if !request.stream {
         return match collect(rx).await {
-            Ok(text) => {
-                let completion_tokens = estimate_tokens(&text);
+            Ok((text, reasoning)) => {
+                let completion_tokens = estimate_tokens(&text) + estimate_tokens(&reasoning);
                 note(
                     &state,
                     key,
@@ -513,6 +563,7 @@ async fn chat_completions(
                     &id,
                     &model,
                     &text,
+                    &reasoning,
                     prompt_tokens,
                     completion_tokens,
                 ))
@@ -534,6 +585,9 @@ async fn chat_completions(
         match event {
             TurnEvent::Delta(text) => {
                 frames.push(Event::default().data(openai::chunk(&id, &stream_model, &text, None).to_string()));
+            }
+            TurnEvent::Reasoning(text) => {
+                frames.push(Event::default().data(openai::reasoning_chunk(&id, &stream_model, &text).to_string()));
             }
             TurnEvent::Done(text) => {
                 frames.push(Event::default().data(openai::chunk(&id, &stream_model, "", Some("stop")).to_string()));
@@ -624,8 +678,8 @@ async fn messages(
     );
     if !request.stream {
         return match collect(rx).await {
-            Ok(text) => {
-                let output_tokens = estimate_tokens(&text);
+            Ok((text, reasoning)) => {
+                let output_tokens = estimate_tokens(&text) + estimate_tokens(&reasoning);
                 note(
                     &state,
                     key,
@@ -642,6 +696,7 @@ async fn messages(
                     &id,
                     &model,
                     &text,
+                    &reasoning,
                     max_tokens,
                     input_tokens,
                     output_tokens,
@@ -697,6 +752,7 @@ async fn messages(
                     &stream_label,
                 );
             }
+            TurnEvent::Reasoning(_) => {}
             TurnEvent::Failed(err) => {
                 frames.push(anthropic_event(
                     "error",
