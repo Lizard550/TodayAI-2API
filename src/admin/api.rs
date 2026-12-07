@@ -557,6 +557,7 @@ async fn state_report(State(state): State<Arc<BridgeState>>, headers: HeaderMap)
         "models": models,
         "plan": state.plan_label().await,
         "version": crate::config::APP_VERSION,
+        "build": crate::config::APP_BUILD,
         "uptime": state.started.elapsed().as_secs(),
         "requests": state.logs.total()
     }))
