@@ -112,15 +112,19 @@ const AdminAPI = (() => {
     return call('POST', '/admin/login/verify', { email, otp });
   }
 
-  function socialLink() {
-    return call('POST', '/admin/login/social', {});
+  function oauthLink() {
+    return call('POST', '/admin/login/oauth', {});
+  }
+
+  function oauthCode(link) {
+    return call('POST', '/admin/login/code', { link });
   }
 
   return {
     token, setToken,
     listKeys, createKey, deleteKey, setStatus, topup, resetCounters,
     state, listLogs, clearLogs, listAccounts, addCookie, removeAccount,
-    sendOtp, verifyOtp, socialLink,
+    sendOtp, verifyOtp, oauthLink, oauthCode,
   };
 })();
 
