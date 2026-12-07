@@ -98,7 +98,7 @@ impl BridgeState {
         label
     }
 
-    async fn model_list(&self) -> Vec<String> {
+    pub async fn model_list(&self) -> Vec<String> {
         {
             let cache = self.models.lock().unwrap();
             if let Some(at) = cache.1 {
@@ -258,7 +258,20 @@ fn refusal_kind(status: StatusCode, kind: &str, message: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
+pub const DENIED_TAG: &str = "denied::";
+
+fn code_for(message: &str) -> u16 {
+    if message.starts_with(DENIED_TAG) {
+        400
+    } else {
+        502
+    }
+}
+
 fn failure(message: &str) -> Response {
+    if let Some(text) = message.strip_prefix(DENIED_TAG) {
+        return refusal_kind(StatusCode::BAD_REQUEST, "invalid_request_error", text.trim());
+    }
     refusal_kind(
         StatusCode::BAD_GATEWAY,
         "api_error",
@@ -285,6 +298,7 @@ fn start_turn(
     prompt: String,
     model: String,
     label: Arc<Mutex<String>>,
+    used: Arc<Mutex<String>>,
 ) -> mpsc::Receiver<TurnEvent> {
     let (tx, rx) = mpsc::channel::<TurnEvent>(256);
     tokio::spawn(async move {
@@ -297,12 +311,17 @@ fn start_turn(
             };
             let name = candidate.masked();
             match state.client.prepare(&candidate, &model).await {
-                Ok(()) => {
+                Ok(effective) => {
+                    used.lock().unwrap().clone_from(&effective);
                     label.lock().unwrap().clone_from(&name);
                     account = Some(candidate);
                     break;
                 }
                 Err(err) => {
+                    if err.is_denied() {
+                        let _ = tx.send(TurnEvent::Failed(DENIED_TAG.to_string() + &err.to_string())).await;
+                        return;
+                    }
                     last = err.to_string();
                     candidate.cool_down(45);
                     skip.push(name);
@@ -536,16 +555,19 @@ async fn chat_completions(
     let model = request.model.clone();
     let mode = if request.stream { "stream" } else { "json" };
     let label = Arc::new(Mutex::new(String::new()));
+    let used = Arc::new(Mutex::new(model.clone()));
     let rx = start_turn(
         state.clone(),
         secret,
         request.prompt.clone(),
         model.clone(),
         label.clone(),
+        used.clone(),
     );
     if !request.stream {
         return match collect(rx).await {
             Ok((text, reasoning)) => {
+                let model = used.lock().unwrap().clone();
                 let completion_tokens = estimate_tokens(&text) + estimate_tokens(&reasoning);
                 note(
                     &state,
@@ -570,8 +592,8 @@ async fn chat_completions(
                 .into_response()
             }
             Err(err) => {
-                note(&state, key, "/v1/chat/completions", &model, 502, 0, started, &headers, mode, &label);
-                failure(&err)
+                note(&state, key, "/v1/chat/completions", &model, code_for(&err), 0, started, &headers, mode, &label);
+                failure(&err.to_string())
             }
         };
     }
@@ -669,16 +691,19 @@ async fn messages(
     let input_tokens = estimate_tokens(&request.prompt);
     let mode = if request.stream { "stream" } else { "json" };
     let label = Arc::new(Mutex::new(String::new()));
+    let used = Arc::new(Mutex::new(model.clone()));
     let rx = start_turn(
         state.clone(),
         secret,
         request.prompt.clone(),
         model.clone(),
         label.clone(),
+        used.clone(),
     );
     if !request.stream {
         return match collect(rx).await {
             Ok((text, reasoning)) => {
+                let model = used.lock().unwrap().clone();
                 let output_tokens = estimate_tokens(&text) + estimate_tokens(&reasoning);
                 note(
                     &state,
@@ -704,8 +729,8 @@ async fn messages(
                 .into_response()
             }
             Err(err) => {
-                note(&state, key, "/v1/messages", &model, 502, 0, started, &headers, mode, &label);
-                failure(&err)
+                note(&state, key, "/v1/messages", &model, code_for(&err), 0, started, &headers, mode, &label);
+                failure(&err.to_string())
             }
         };
     }
