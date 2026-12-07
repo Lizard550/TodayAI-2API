@@ -68,7 +68,47 @@ pub fn router(state: Arc<BridgeState>) -> Router {
         .route("/admin/login/code", post(oauth_code))
         .route("/admin/state", get(state_report))
         .route("/admin/logs", get(list_logs).delete(clear_logs))
+        .route("/admin/models", get(list_models))
+        .route("/admin/chat", post(chat_send))
+        .route("/admin/docs", get(list_docs))
+        .route("/admin/docs/run", post(run_doc))
         .with_state(state)
+}
+
+async fn list_models(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    crate::admin::chat::models(state).await
+}
+
+async fn chat_send(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    crate::admin::chat::send(state, body).await
+}
+
+async fn list_docs(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    Json(serde_json::json!({ "samples": crate::admin::docs::samples() })).into_response()
+}
+
+async fn run_doc(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = guard(&state, &headers).await {
+        return response;
+    }
+    crate::admin::docs::run(state, body).await
 }
 
 async fn guard(state: &BridgeState, headers: &HeaderMap) -> Result<(), Response> {
@@ -460,10 +500,11 @@ async fn list_logs(
     if let Err(response) = guard(&state, &headers).await {
         return response;
     }
-    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
-    let needle = query.q.unwrap_or_default();
-    let items = state.logs.list(limit, &needle);
-    Json(json!({ "logs": items, "total": state.logs.total() })).into_response()
+    let limit = query.limit.unwrap_or(200).clamp(1, 5000);
+    let (from, to) = window(&query);
+    let needle = query.q.clone().unwrap_or_default();
+    let items = state.logs.query(from, to, limit, &needle);
+    Json(json!({ "logs": items, "total": state.logs.total(), "from": from, "to": to })).into_response()
 }
 
 async fn clear_logs(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
@@ -478,6 +519,26 @@ async fn clear_logs(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -
 struct LogQuery {
     limit: Option<usize>,
     q: Option<String>,
+    range: Option<String>,
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+fn window(query: &LogQuery) -> (u64, u64) {
+    let now = crate::admin::keys::now_secs();
+    if let Some(range) = query.range.as_deref() {
+        let span = match range {
+            "24h" => 86_400,
+            "3d" => 259_200,
+            "7d" => 604_800,
+            "30d" => 2_592_000,
+            _ => 0,
+        };
+        if span > 0 {
+            return (now.saturating_sub(span), now);
+        }
+    }
+    (query.from.unwrap_or(0), query.to.unwrap_or(0))
 }
 
 async fn state_report(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
