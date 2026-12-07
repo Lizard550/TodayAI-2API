@@ -63,7 +63,18 @@ pub fn parse(body: &Value) -> AppResult<ChatRequest> {
     })
 }
 
-pub fn completion(id: &str, model: &str, text: &str, prompt_tokens: u64, completion_tokens: u64) -> Value {
+pub fn completion(
+    id: &str,
+    model: &str,
+    text: &str,
+    reasoning: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Value {
+    let mut message = json!({ "role": "assistant", "content": text });
+    if !reasoning.is_empty() {
+        message["reasoning_content"] = json!(reasoning);
+    }
     json!({
         "id": id,
         "object": "chat.completion",
@@ -71,7 +82,7 @@ pub fn completion(id: &str, model: &str, text: &str, prompt_tokens: u64, complet
         "model": model,
         "choices": [{
             "index": 0,
-            "message": { "role": "assistant", "content": text },
+            "message": message,
             "finish_reason": "stop"
         }],
         "usage": {
@@ -79,6 +90,22 @@ pub fn completion(id: &str, model: &str, text: &str, prompt_tokens: u64, complet
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens
         }
+    })
+}
+
+pub fn reasoning_chunk(id: &str, model: &str, delta: &str) -> Value {
+    json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": crate::admin::keys::now_secs(),
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": { "reasoning_content": delta },
+                "finish_reason": Value::Null
+            }
+        ]
     })
 }
 
@@ -132,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_completion_body_has_one_choice() {
-        let value = completion("chatcmpl-1", "today-auto", "hello", 3, 2);
+        let value = completion("chatcmpl-1", "today-auto", "hello", "", 3, 2);
         assert_eq!(value["object"], "chat.completion");
         assert_eq!(value["choices"][0]["message"]["content"], "hello");
         assert_eq!(value["usage"]["total_tokens"], 5);
