@@ -1,0 +1,732 @@
+use std::convert::Infallible;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures::stream::StreamExt;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, RwLock};
+use tokio_stream::wrappers::ReceiverStream;
+use tower_http::cors::CorsLayer;
+use uuid::Uuid;
+
+use crate::admin::api::outcome_status;
+use crate::admin::keys::{Ledger, Outcome};
+use crate::admin::logs::{Entry, Logs};
+use crate::bridge::anthropic;
+use crate::bridge::openai;
+use crate::support::log::clean_text;
+use crate::today::chat::{common_prefix, pick_reply};
+use crate::today::client::Account;
+use crate::today::Client;
+
+pub struct BridgeState {
+    pub client: Arc<Client>,
+    pub pool: RwLock<Vec<Arc<Account>>>,
+    pub keys: Arc<Ledger>,
+    pub logs: Arc<Logs>,
+    pub admin_key: String,
+    pub started: Instant,
+    pub settings: crate::config::Settings,
+    models: Mutex<(Vec<String>, Option<Instant>)>,
+    plan: Mutex<(String, Option<Instant>)>,
+    cursor: AtomicUsize,
+    sticky: Mutex<HashMap<String, (usize, u64)>>,
+    chats: Mutex<HashMap<String, String>>,
+}
+
+impl BridgeState {
+    pub fn new(
+        cfg: Arc<crate::config::Config>,
+        client: Arc<Client>,
+        accounts: Vec<Arc<Account>>,
+        keys: Arc<Ledger>,
+    ) -> BridgeState {
+        BridgeState {
+            admin_key: cfg.admin_key.clone(),
+            client,
+            pool: RwLock::new(accounts),
+            keys,
+            logs: Arc::new(Logs::new(std::path::Path::new(
+                crate::support::consts::LOG_FILE,
+            ))),
+            started: Instant::now(),
+            settings: cfg.settings.clone(),
+            models: Mutex::new((Vec::new(), None)),
+            plan: Mutex::new((String::new(), None)),
+            cursor: AtomicUsize::new(0),
+            sticky: Mutex::new(HashMap::new()),
+            chats: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn models_snapshot(&self) -> Vec<String> {
+        self.model_list().await
+    }
+
+    pub async fn plan_label(&self) -> String {
+        {
+            let cache = self.plan.lock().unwrap();
+            if let Some(at) = cache.1 {
+                if at.elapsed() < Duration::from_secs(120) && !cache.0.is_empty() {
+                    return cache.0.clone();
+                }
+            }
+        }
+        let first = {
+            let pool = self.pool.read().await;
+            pool.first().cloned()
+        };
+        let mut label = String::from("unknown");
+        if let Some(account) = first {
+            if let Ok(pricing) = self.client.pricing(&account).await {
+                if !pricing.plan.is_empty() {
+                    label = pricing.plan;
+                }
+            }
+        }
+        let mut cache = self.plan.lock().unwrap();
+        cache.0 = label.clone();
+        cache.1 = Some(Instant::now());
+        label
+    }
+
+    async fn model_list(&self) -> Vec<String> {
+        {
+            let cache = self.models.lock().unwrap();
+            if let Some(at) = cache.1 {
+                if at.elapsed() < Duration::from_secs(300) && !cache.0.is_empty() {
+                    return cache.0.clone();
+                }
+            }
+        }
+        let first = {
+            let pool = self.pool.read().await;
+            pool.first().cloned()
+        };
+        let mut out = Vec::new();
+        if let Some(account) = first {
+            if let Ok(models) = self.client.models(&account).await {
+                out = models;
+            }
+        }
+        if out.is_empty() {
+            out.push(String::from("today-auto"));
+        }
+        let mut cache = self.models.lock().unwrap();
+        cache.0 = out.clone();
+        cache.1 = Some(Instant::now());
+        out
+    }
+
+    pub async fn pick_account(&self, secret: &str, skip: &[String]) -> Option<Arc<Account>> {
+        let pool = self.pool.read().await;
+        let total = pool.len();
+        if total == 0 {
+            return None;
+        }
+        let start = if self.settings.round_robin_accounts {
+            self.cursor.fetch_add(1, Ordering::Relaxed) % total
+        } else {
+            let mut table = self.sticky.lock().unwrap();
+            let slot = table.entry(secret.to_string()).or_insert((0, 0));
+            let limit = self.settings.sticky_chats_per_account;
+            if limit > 0 && slot.1 >= limit {
+                slot.0 = (slot.0 + 1) % total;
+                slot.1 = 0;
+            }
+            if skip.is_empty() {
+                slot.1 += 1;
+            }
+            slot.0 % total
+        };
+        for offset in 0..total {
+            let account = &pool[(start + offset) % total];
+            if account.is_cooling() {
+                continue;
+            }
+            if skip.iter().any(|label| label == &account.masked()) {
+                continue;
+            }
+            return Some(account.clone());
+        }
+        None
+    }
+}
+
+pub enum TurnEvent {
+    Delta(String),
+    Done(String),
+    Failed(String),
+}
+
+pub fn router(state: Arc<BridgeState>) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/readyz", get(ready))
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/messages", post(messages))
+        .route("/v1/messages/count_tokens", post(count_tokens))
+        .with_state(state.clone())
+        .layer(CorsLayer::permissive())
+        .merge(crate::admin::api::router(state.clone()))
+        .merge(crate::admin::web::router())
+}
+
+async fn health(State(state): State<Arc<BridgeState>>) -> impl IntoResponse {
+    let pool = state.pool.read().await;
+    let usable = pool.iter().filter(|account| !account.is_cooling()).count();
+    Json(json!({
+        "status": "ok",
+        "service": "todaybridge",
+        "version": crate::config::APP_VERSION,
+        "uptime": state.started.elapsed().as_secs(),
+        "accounts": pool.len(),
+        "usable": usable,
+        "requests": state.logs.total()
+    }))
+}
+
+async fn ready(State(state): State<Arc<BridgeState>>) -> Response {
+    let pool = state.pool.read().await;
+    let usable = pool.iter().filter(|account| !account.is_cooling()).count();
+    let body = json!({
+        "status": if usable > 0 { "ready" } else { "empty" },
+        "accounts": pool.len(),
+        "usable": usable
+    });
+    if usable == 0 {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+    }
+    Json(body).into_response()
+}
+
+fn secret_from(headers: &HeaderMap) -> String {
+    if let Some(value) = headers.get("x-api-key").and_then(|item| item.to_str().ok()) {
+        if !value.trim().is_empty() {
+            return value.trim().to_string();
+        }
+    }
+    let raw = headers
+        .get("authorization")
+        .and_then(|item| item.to_str().ok())
+        .unwrap_or("");
+    raw.trim()
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.trim().strip_prefix("bearer "))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+async fn authorised(state: &BridgeState, headers: &HeaderMap) -> Result<String, Response> {
+    let secret = secret_from(headers);
+    if !state.admin_key.is_empty() && secret == state.admin_key {
+        return Ok(secret);
+    }
+    if secret.is_empty() {
+        return Err(refusal(
+            StatusCode::UNAUTHORIZED,
+            "the request carries no api key",
+        ));
+    }
+    match state.keys.check(&secret).await {
+        Outcome::Allowed => Ok(secret),
+        other => {
+            let (status, kind, message) = outcome_status(&other);
+            Err(refusal_kind(status, kind, message))
+        }
+    }
+}
+
+fn refusal(status: StatusCode, message: &str) -> Response {
+    refusal_kind(status, "invalid_request_error", message)
+}
+
+fn refusal_kind(status: StatusCode, kind: &str, message: &str) -> Response {
+    let body = json!({ "error": { "type": kind, "message": message } });
+    (status, Json(body)).into_response()
+}
+
+fn failure(message: &str) -> Response {
+    refusal_kind(
+        StatusCode::BAD_GATEWAY,
+        "api_error",
+        &clean_text(message, "the turn could not be completed"),
+    )
+}
+
+async fn models(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = authorised(&state, &headers).await {
+        return response;
+    }
+    let list = state.model_list().await;
+    let created = crate::admin::keys::now_secs();
+    let data: Vec<Value> = list
+        .iter()
+        .map(|id| json!({ "id": id, "object": "model", "created": created, "owned_by": "today" }))
+        .collect();
+    Json(json!({ "object": "list", "data": data })).into_response()
+}
+
+fn start_turn(
+    state: Arc<BridgeState>,
+    secret: String,
+    prompt: String,
+    model: String,
+    label: Arc<Mutex<String>>,
+) -> mpsc::Receiver<TurnEvent> {
+    let (tx, rx) = mpsc::channel::<TurnEvent>(256);
+    tokio::spawn(async move {
+        let mut skip: Vec<String> = Vec::new();
+        let mut account: Option<Arc<Account>> = None;
+        let mut last = String::from("no account was available for this turn");
+        for _ in 0..3 {
+            let Some(candidate) = state.pick_account(&secret, &skip).await else {
+                break;
+            };
+            let name = candidate.masked();
+            match state.client.prepare(&candidate, &model).await {
+                Ok(()) => {
+                    label.lock().unwrap().clone_from(&name);
+                    account = Some(candidate);
+                    break;
+                }
+                Err(err) => {
+                    last = err.to_string();
+                    candidate.cool_down(45);
+                    skip.push(name);
+                }
+            }
+        }
+        let Some(account) = account else {
+            let _ = tx.send(TurnEvent::Failed(last)).await;
+            return;
+        };
+        let bound = if state.settings.session_reuse {
+            state.chats.lock().unwrap().get(&secret).cloned()
+        } else {
+            state.chats.lock().unwrap().remove(&secret);
+            None
+        };
+        let turn = match state.client.send(&account, &prompt, bound.as_deref()).await {
+            Ok(turn) => turn,
+            Err(err) => {
+                account.cool_down(30);
+                let _ = tx.send(TurnEvent::Failed(err.to_string())).await;
+                return;
+            }
+        };
+        let prompt_cost = estimate_tokens(&prompt);
+        let interval = Duration::from_millis(crate::config::POLL_INTERVAL_MS);
+        let deadline = Instant::now() + Duration::from_secs(crate::config::POLL_TIMEOUT_SECS);
+        let mut last = String::new();
+        let mut misses = 0u32;
+        loop {
+            match state
+                .client
+                .history(&account, &turn.conversation_id, 24)
+                .await
+            {
+                Ok(items) => {
+                    if let Some(message) = pick_reply(&items, &turn) {
+                        let text = message.text();
+                        let common = common_prefix(&last, &text);
+                        if text.len() > common {
+                            if tx
+                                .send(TurnEvent::Delta(text[common..].to_string()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        last = text;
+                        if message.is_complete() && !last.is_empty() {
+                            let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                            if state.settings.session_reuse {
+                                state
+                                    .chats
+                                    .lock()
+                                    .unwrap()
+                                    .insert(secret.clone(), turn.conversation_id.clone());
+                            }
+                            let _ = tx.send(TurnEvent::Done(last)).await;
+                            return;
+                        }
+                    }
+                }
+                Err(err) => {
+                    misses += 1;
+                    if misses >= 6 && last.is_empty() {
+                        let _ = tx.send(TurnEvent::Failed(err.to_string())).await;
+                        return;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                if last.is_empty() {
+                    let _ = tx
+                        .send(TurnEvent::Failed(String::from(
+                            "the assistant reply did not arrive before the timeout",
+                        )))
+                        .await;
+                } else {
+                    let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                    let _ = tx.send(TurnEvent::Done(last)).await;
+                }
+                return;
+            }
+            tokio::time::sleep(interval).await;
+        }
+    });
+    rx
+}
+
+fn estimate_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64 / 4).max(1)
+}
+
+async fn collect(mut rx: mpsc::Receiver<TurnEvent>) -> Result<String, String> {
+    let mut out = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            TurnEvent::Delta(text) => out.push_str(&text),
+            TurnEvent::Done(text) => return Ok(text),
+            TurnEvent::Failed(err) => return Err(err),
+        }
+    }
+    Ok(out)
+}
+
+fn client_ip(headers: &HeaderMap) -> String {
+    if let Some(value) = headers.get("x-forwarded-for").and_then(|item| item.to_str().ok()) {
+        if let Some(first) = value.split(',').next() {
+            let first = first.trim();
+            if !first.is_empty() {
+                return String::from(first);
+            }
+        }
+    }
+    if let Some(value) = headers.get("x-real-ip").and_then(|item| item.to_str().ok()) {
+        if !value.trim().is_empty() {
+            return String::from(value.trim());
+        }
+    }
+    String::from("local")
+}
+
+fn user_agent(headers: &HeaderMap) -> String {
+    headers
+        .get("user-agent")
+        .and_then(|item| item.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn note(
+    state: &BridgeState,
+    key: String,
+    route: &str,
+    model: &str,
+    status: u16,
+    tokens: u64,
+    started: Instant,
+    headers: &HeaderMap,
+    mode: &str,
+    account: &Arc<Mutex<String>>,
+) {
+    let name = account.lock().unwrap().clone();
+    state.logs.record(Entry {
+        id: short_id(),
+        at: crate::admin::keys::now_secs(),
+        key,
+        route: route.to_string(),
+        model: model.to_string(),
+        status,
+        tokens,
+        ms: started.elapsed().as_millis() as u64,
+        ip: client_ip(headers),
+        ua: user_agent(headers),
+        mode: mode.to_string(),
+        account: if name.is_empty() { String::from("none") } else { name },
+    });
+}
+
+async fn chat_completions(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let started = Instant::now();
+    let secret = match authorised(&state, &headers).await {
+        Ok(secret) => secret,
+        Err(response) => return response,
+    };
+    let key = state.keys.label(&secret).await;
+    let request = match openai::parse(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            note(&state, key, "/v1/chat/completions", "unknown", 400, 0, started, &headers, "error", &Arc::new(Mutex::new(String::new())));
+            return refusal(StatusCode::BAD_REQUEST, &err.to_string());
+        }
+    };
+    let id = format!("chatcmpl-{}", short_id());
+    let prompt_tokens = estimate_tokens(&request.prompt);
+    let model = request.model.clone();
+    let mode = if request.stream { "stream" } else { "json" };
+    let label = Arc::new(Mutex::new(String::new()));
+    let rx = start_turn(
+        state.clone(),
+        secret,
+        request.prompt.clone(),
+        model.clone(),
+        label.clone(),
+    );
+    if !request.stream {
+        return match collect(rx).await {
+            Ok(text) => {
+                let completion_tokens = estimate_tokens(&text);
+                note(
+                    &state,
+                    key,
+                    "/v1/chat/completions",
+                    &model,
+                    200,
+                    prompt_tokens + completion_tokens,
+                    started,
+                    &headers,
+                    mode,
+                    &label,
+                );
+                Json(openai::completion(
+                    &id,
+                    &model,
+                    &text,
+                    prompt_tokens,
+                    completion_tokens,
+                ))
+                .into_response()
+            }
+            Err(err) => {
+                note(&state, key, "/v1/chat/completions", &model, 502, 0, started, &headers, mode, &label);
+                failure(&err)
+            }
+        };
+    }
+    let stream_state = state.clone();
+    let stream_key = key.clone();
+    let stream_model = model.clone();
+    let stream_label = label.clone();
+    let stream_headers = headers.clone();
+    let stream = ReceiverStream::new(rx).flat_map(move |event| {
+        let mut frames: Vec<Event> = Vec::new();
+        match event {
+            TurnEvent::Delta(text) => {
+                frames.push(Event::default().data(openai::chunk(&id, &stream_model, &text, None).to_string()));
+            }
+            TurnEvent::Done(text) => {
+                frames.push(Event::default().data(openai::chunk(&id, &stream_model, "", Some("stop")).to_string()));
+                frames.push(Event::default().data("[DONE]"));
+                note(
+                    &stream_state,
+                    stream_key.clone(),
+                    "/v1/chat/completions",
+                    &stream_model,
+                    200,
+                    prompt_tokens + estimate_tokens(&text),
+                    started,
+                    &stream_headers,
+                    "stream",
+                    &stream_label,
+                );
+            }
+            TurnEvent::Failed(err) => {
+                let message = clean_text(&err, "the turn failed");
+                frames.push(Event::default().data(json!({ "error": { "message": message } }).to_string()));
+                frames.push(Event::default().data("[DONE]"));
+                note(
+                    &stream_state,
+                    stream_key.clone(),
+                    "/v1/chat/completions",
+                    &stream_model,
+                    502,
+                    0,
+                    started,
+                    &stream_headers,
+                    "stream",
+                    &stream_label,
+                );
+            }
+        }
+        futures::stream::iter(frames.into_iter().map(Ok::<Event, Infallible>))
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn count_tokens(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = authorised(&state, &headers).await {
+        return response;
+    }
+    let request = match anthropic::parse(&body) {
+        Ok(request) => request,
+        Err(err) => return refusal(StatusCode::BAD_REQUEST, &err.to_string()),
+    };
+    Json(json!({ "input_tokens": estimate_tokens(&request.prompt) })).into_response()
+}
+
+async fn messages(
+    State(state): State<Arc<BridgeState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let started = Instant::now();
+    let secret = match authorised(&state, &headers).await {
+        Ok(secret) => secret,
+        Err(response) => return response,
+    };
+    let key = state.keys.label(&secret).await;
+    let request = match anthropic::parse(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            note(&state, key, "/v1/messages", "unknown", 400, 0, started, &headers, "error", &Arc::new(Mutex::new(String::new())));
+            return refusal(StatusCode::BAD_REQUEST, &err.to_string());
+        }
+    };
+    let id = format!("msg_{}", short_id());
+    let max_tokens = request.max_tokens;
+    let model = request.model.clone();
+    let input_tokens = estimate_tokens(&request.prompt);
+    let mode = if request.stream { "stream" } else { "json" };
+    let label = Arc::new(Mutex::new(String::new()));
+    let rx = start_turn(
+        state.clone(),
+        secret,
+        request.prompt.clone(),
+        model.clone(),
+        label.clone(),
+    );
+    if !request.stream {
+        return match collect(rx).await {
+            Ok(text) => {
+                let output_tokens = estimate_tokens(&text);
+                note(
+                    &state,
+                    key,
+                    "/v1/messages",
+                    &model,
+                    200,
+                    input_tokens + output_tokens,
+                    started,
+                    &headers,
+                    mode,
+                    &label,
+                );
+                Json(anthropic::message(
+                    &id,
+                    &model,
+                    &text,
+                    max_tokens,
+                    input_tokens,
+                    output_tokens,
+                ))
+                .into_response()
+            }
+            Err(err) => {
+                note(&state, key, "/v1/messages", &model, 502, 0, started, &headers, mode, &label);
+                failure(&err)
+            }
+        };
+    }
+    let mut started_sse = false;
+    let stream_state = state.clone();
+    let stream_key = key.clone();
+    let stream_model = model.clone();
+    let stream_label = label.clone();
+    let stream_headers = headers.clone();
+    let stream = ReceiverStream::new(rx).flat_map(move |event| {
+        let mut frames: Vec<Event> = Vec::new();
+        match event {
+            TurnEvent::Delta(text) => {
+                if !started_sse {
+                    started_sse = true;
+                    frames.push(anthropic_event(
+                        "message_start",
+                        anthropic::message_start(&id, &stream_model, max_tokens),
+                    ));
+                    frames.push(anthropic_event(
+                        "content_block_start",
+                        anthropic::content_block_start(),
+                    ));
+                }
+                frames.push(anthropic_event(
+                    "content_block_delta",
+                    anthropic::content_block_delta(&text),
+                ));
+            }
+            TurnEvent::Done(text) => {
+                frames.push(anthropic_event("content_block_stop", anthropic::content_block_stop()));
+                frames.push(anthropic_event("message_delta", anthropic::message_delta()));
+                frames.push(anthropic_event("message_stop", anthropic::message_stop()));
+                note(
+                    &stream_state,
+                    stream_key.clone(),
+                    "/v1/messages",
+                    &stream_model,
+                    200,
+                    input_tokens + estimate_tokens(&text),
+                    started,
+                    &stream_headers,
+                    "stream",
+                    &stream_label,
+                );
+            }
+            TurnEvent::Failed(err) => {
+                frames.push(anthropic_event(
+                    "error",
+                    anthropic::error_event(&clean_text(&err, "the turn failed")),
+                ));
+                note(
+                    &stream_state,
+                    stream_key.clone(),
+                    "/v1/messages",
+                    &stream_model,
+                    502,
+                    0,
+                    started,
+                    &stream_headers,
+                    "stream",
+                    &stream_label,
+                );
+            }
+        }
+        futures::stream::iter(frames.into_iter().map(Ok::<Event, Infallible>))
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+fn anthropic_event(name: &str, payload: Value) -> Event {
+    Event::default().event(name).data(payload.to_string())
+}
+
+fn short_id() -> String {
+    Uuid::new_v4().simple().to_string()[..24].to_string()
+}
