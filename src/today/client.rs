@@ -15,6 +15,7 @@ pub struct Account {
     pub device_id: String,
     pub uid: String,
     pub proxy: Option<String>,
+    oauth: Option<crate::today::oauth::Tokens>,
     token: Mutex<Option<(String, Instant)>>,
     cooldown: Mutex<Option<Instant>>,
 }
@@ -26,12 +27,59 @@ impl Account {
             device_id,
             uid,
             proxy,
+            oauth: None,
             token: Mutex::new(None),
             cooldown: Mutex::new(None),
         }
     }
 
+    pub fn from_tokens(tokens: crate::today::oauth::Tokens, device_id: String, proxy: Option<String>) -> Self {
+        Account::from_tokens_with_uid(tokens, device_id, String::new(), proxy)
+    }
+
+    pub fn from_tokens_with_uid(
+        tokens: crate::today::oauth::Tokens,
+        device_id: String,
+        uid: String,
+        proxy: Option<String>,
+    ) -> Self {
+        Account {
+            cookie: String::new(),
+            device_id,
+            uid,
+            proxy,
+            oauth: Some(tokens),
+            token: Mutex::new(None),
+            cooldown: Mutex::new(None),
+        }
+    }
+
+    pub fn is_oauth(&self) -> bool {
+        self.oauth.is_some()
+    }
+
+    pub fn oauth_tokens(&self) -> Option<&crate::today::oauth::Tokens> {
+        self.oauth.as_ref()
+    }
+
+    pub fn oauth_line(&self) -> String {
+        match self.oauth.as_ref() {
+            Some(tokens) => crate::today::oauth::encode(tokens),
+            None => String::new(),
+        }
+    }
+
     pub fn masked(&self) -> String {
+        if let Some(tokens) = self.oauth.as_ref() {
+            let chars: Vec<char> = tokens.access.chars().collect();
+            let tail: String = chars[chars.len().saturating_sub(6)..].iter().collect();
+            let label = if self.uid.is_empty() {
+                String::from("pending")
+            } else {
+                self.uid.clone()
+            };
+            return format!("{} ...{}", label, tail);
+        }
         let token = self
             .cookie
             .split(';')
@@ -154,8 +202,33 @@ impl Client {
         if let Some(token) = account.cached_token() {
             return Ok(token);
         }
+        if let Some(tokens) = account.oauth_tokens() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|span| span.as_secs())
+                .unwrap_or(0);
+            if tokens.expires_at > now + 120 {
+                let access = tokens.access.clone();
+                let left = tokens.expires_at - now;
+                account.store_token(access.clone(), Instant::now() + Duration::from_secs(left));
+                return Ok(access);
+            }
+            if tokens.refresh.is_empty() {
+                return Err(AppError::auth(String::from(
+                    "the oauth access token expired and no refresh token was stored",
+                )));
+            }
+            let fresh = crate::today::oauth::refresh(&tokens.refresh).await?;
+            let left = fresh.expires_at.saturating_sub(now);
+            let access = fresh.access.clone();
+            account.store_token(access.clone(), Instant::now() + Duration::from_secs(left));
+            crate::today::oauth::save_refreshed(account, &fresh).await;
+            return Ok(access);
+        }
         if account.cookie.trim().is_empty() {
-            return Err(AppError::auth(String::from("the account has no cookie")));
+            return Err(AppError::auth(String::from(
+                "the account carries neither a cookie nor an oauth token",
+            )));
         }
         let body = json!({
             "audience": config::token_audience(),
