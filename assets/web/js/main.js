@@ -151,7 +151,6 @@
       if (act === 'clear-filter') return Store.set({ q: '', filter: 'all' });
       if (act === 'otp-start') return otpModal();
       if (act === 'social-start') return socialStart(hit);
-      if (act === 'cookie-add') return cookieModal();
       if (act === 'account-remove') return removeAccount(hit);
 
       const key = Store.get().keys.filter((k) => k.id === hit.dataset.id)[0];
@@ -484,8 +483,8 @@
       '<header class="topbar">' +
         '<div><h1>Accounts</h1><p class="sub">Sessions in the pool</p></div>' +
         '<div class="topbar-actions">' +
-          '<button class="btn" data-act="cookie-add">' + UI.icon('key') + 'Paste cookie</button>' +
-          '<button class="btn btn-primary" data-act="otp-start">' + UI.icon('mail') + 'Email code</button>' +
+          '<button class="btn btn-primary" data-act="social-start">' + UI.icon('key') + 'Google login</button>' +
+          '<button class="btn" data-act="otp-start">' + UI.icon('mail') + 'Email code</button>' +
         '</div>' +
       '</header>' +
       '<section class="panel lg" style="margin-bottom:18px">' +
@@ -496,7 +495,7 @@
         '<div class="panel-head"><span class="ph-title">Google login</span></div>' +
         '<div class="srow">' +
           '<div><div class="k">Open a link</div>' +
-            '<div class="d">Finish the Google login in a browser, then paste the session cookie from the devtools cookie list.</div></div>' +
+            '<div class="d">Open the link, finish the Google consent screen, then paste the callback link the browser lands on. The bridge trades that code for tokens.</div></div>' +
           '<div class="v"><button class="btn" data-act="social-start">Open link</button></div>' +
         '</div>' +
       '</section>';
@@ -530,7 +529,7 @@
     const index = Number(btn.dataset.index);
     UI.confirm({
       title: 'Remove this session',
-      body: 'The bridge rewrites data.txt without this cookie.',
+      body: 'The bridge rewrites data.txt and drops this session.',
       confirmText: 'Remove',
       danger: true,
     }).then(async (sure) => {
@@ -607,56 +606,46 @@
     });
   }
 
-  function cookieModal() {
-    const m = UI.modal({
-      title: 'Paste a session cookie',
-      sub: 'Paste the value or the whole cookie line.',
-      content:
-        '<div class="field"><label for="f-cookie">Cookie</label>' +
-        '<textarea class="input" id="f-cookie" rows="4" spellcheck="false" ' +
-        'placeholder="__Secure-better-auth.session_token=..."></textarea></div>',
-      footer:
-        '<button class="btn" data-close>Cancel</button>' +
-        '<button class="btn btn-primary" data-go>Save</button>',
-    });
-    m.el.querySelector('[data-go]').addEventListener('click', async () => {
-      const btn = m.el.querySelector('[data-go]');
-      const cookie = m.el.querySelector('#f-cookie').value.trim();
-      if (!cookie) {
-        UI.toast('The box is empty', 'warn');
-        return;
-      }
-      btn.disabled = true;
-      btn.textContent = 'Checking';
-      try {
-        const out = await AdminAPI.addCookie(cookie);
-        m.close();
-        await Store.loadAccounts();
-        paintAccounts();
-        UI.toast('Session ' + out.label + ' saved', 'ok');
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = 'Save';
-        UI.toast(err.message, 'err');
-      }
-    });
-  }
-
   function socialStart(btn) {
     btn.disabled = true;
-    AdminAPI.socialLink()
+    AdminAPI.oauthLink()
       .then((out) => {
         const m = UI.modal({
           title: 'Google login',
-          sub: 'Open the link, finish the login, then paste the cookie from devtools.',
+          sub: 'Open the link, finish the consent screen, then paste the callback link here. No cookie is needed.',
           content:
-            '<div class="secret" style="word-break:break-all">' + UI.esc(out.link) + '</div>',
+            '<div class="field"><label>Login link</label>' +
+            '<div class="secret" id="f-link" style="word-break:break-all">' + UI.esc(out.link) + '</div></div>' +
+            '<div class="field"><label for="f-back">Callback link</label>' +
+            '<input class="input" id="f-back" spellcheck="false" placeholder="today-connector://auth/callback?code=..."></div>',
           footer:
             '<button class="btn" data-close>Close</button>' +
-            '<button class="btn btn-primary" data-open>Open link</button>',
+            '<button class="btn" data-open>Open link</button>' +
+            '<button class="btn btn-primary" data-go>Finish login</button>',
         });
         m.el.querySelector('[data-open]').addEventListener('click', () => {
           window.open(out.link, '_blank', 'noopener');
+        });
+        m.el.querySelector('[data-go]').addEventListener('click', async () => {
+          const go = m.el.querySelector('[data-go]');
+          const link = m.el.querySelector('#f-back').value.trim();
+          if (!link) {
+            UI.toast('Paste the callback link first', 'warn');
+            return;
+          }
+          go.disabled = true;
+          go.textContent = 'Checking';
+          try {
+            const saved = await AdminAPI.oauthCode(link);
+            m.close();
+            await Store.loadAccounts();
+            paintAccounts();
+            UI.toast('Session ' + saved.label + ' saved', 'ok');
+          } catch (err) {
+            go.disabled = false;
+            go.textContent = 'Finish login';
+            UI.toast(err.message, 'err');
+          }
         });
       })
       .catch((err) => UI.toast(err.message, 'err'))
@@ -752,7 +741,8 @@
       ['GET', '/admin/keys', 'list keys'],
       ['POST', '/admin/keys', 'create a key'],
       ['DELETE', '/admin/keys/:id', 'delete a key'],
-      ['POST', '/admin/accounts', 'add a cookie'],
+      ['POST', '/admin/login/oauth', 'start a google login'],
+      ['POST', '/admin/login/code', 'finish a google login'],
       ['GET', '/admin/state', 'runtime snapshot'],
     ];
 
