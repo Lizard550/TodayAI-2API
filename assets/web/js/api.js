@@ -1,0 +1,127 @@
+const AdminAPI = (() => {
+  const TOKEN_KEY = 'tb_admin_key';
+
+  function token() {
+    return sessionStorage.getItem(TOKEN_KEY) || '';
+  }
+
+  function setToken(value) {
+    if (value) sessionStorage.setItem(TOKEN_KEY, value);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  }
+
+  async function call(method, path, body) {
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (token()) headers['X-Admin-Key'] = token();
+
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (_) {
+      const err = new Error('Cannot reach the bridge');
+      err.code = 'network';
+      throw err;
+    }
+
+    if (res.status === 401) {
+      setToken('');
+      const err = new Error('Admin key rejected');
+      err.code = 'auth';
+      throw err;
+    }
+
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); } catch (_) { data = null; }
+    }
+
+    if (!res.ok) {
+      const message =
+        (data && data.error && data.error.message) || 'Request failed';
+      const err = new Error(message);
+      err.status = res.status;
+      throw err;
+    }
+
+    return data;
+  }
+
+  function listKeys() {
+    return call('GET', '/admin/keys').then((data) => (data && data.keys) || []);
+  }
+
+  function createKey(payload) {
+    return call('POST', '/admin/keys', payload);
+  }
+
+  function deleteKey(id) {
+    return call('DELETE', '/admin/keys/' + encodeURIComponent(id));
+  }
+
+  function setStatus(id, status) {
+    return call('PUT', '/admin/keys/' + encodeURIComponent(id), { status });
+  }
+
+  function topup(id, tokens) {
+    return call('POST', '/admin/keys/' + encodeURIComponent(id) + '/topup', { tokens });
+  }
+
+  function resetCounters(id) {
+    return call('POST', '/admin/keys/' + encodeURIComponent(id) + '/reset');
+  }
+
+  function listLogs(q, limit) {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (limit) params.set('limit', String(limit));
+    const tail = params.toString();
+    return call('GET', '/admin/logs' + (tail ? '?' + tail : ''));
+  }
+
+  function clearLogs() {
+    return call('DELETE', '/admin/logs');
+  }
+
+  function state() {
+    return call('GET', '/admin/state');
+  }
+
+  function listAccounts() {
+    return call('GET', '/admin/accounts').then((data) => (data && data.accounts) || []);
+  }
+
+  function addCookie(cookie) {
+    return call('POST', '/admin/accounts', { cookie });
+  }
+
+  function removeAccount(index) {
+    return call('DELETE', '/admin/accounts/' + index);
+  }
+
+  function sendOtp(email) {
+    return call('POST', '/admin/login/otp', { email });
+  }
+
+  function verifyOtp(email, otp) {
+    return call('POST', '/admin/login/verify', { email, otp });
+  }
+
+  function socialLink() {
+    return call('POST', '/admin/login/social', {});
+  }
+
+  return {
+    token, setToken,
+    listKeys, createKey, deleteKey, setStatus, topup, resetCounters,
+    state, listLogs, clearLogs, listAccounts, addCookie, removeAccount,
+    sendOtp, verifyOtp, socialLink,
+  };
+})();
+
+window.AdminAPI = AdminAPI;
