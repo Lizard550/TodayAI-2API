@@ -27,7 +27,7 @@ const ChatPage = (() => {
           '<div class="chat-files" id="ch-files"></div>' +
           '<div class="chat-input">' +
             '<button class="btn btn-icon" id="ch-attach" title="Attach a text file">' + UI.icon('paperclip') + '</button>' +
-            '<input type="file" id="ch-file" multiple hidden accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.rs,.html,.css,.yaml,.yml">' +
+            '<input type="file" id="ch-file" multiple hidden >' +
             '<textarea class="input" id="ch-text" rows="1" placeholder="Message the bridge"></textarea>' +
             '<button class="btn btn-primary btn-icon" id="ch-send" title="Send">' + UI.icon('send') + '</button>' +
           '</div>' +
@@ -68,13 +68,22 @@ const ChatPage = (() => {
     if (state.model) pick.value = state.model;
   }
 
-  function payload(text) {
-    const extra = state.files
-      .map((file) => '\n\n[file ' + file.name + ']\n' + file.text)
-      .join('');
-    return state.turns
-      .concat([{ role: 'user', content: text + extra }])
-      .map((turn) => ({ role: turn.role, content: turn.content }));
+  function parts(text) {
+    const blocks = [{ type: 'text', text: text }];
+    state.files.forEach((file) => {
+      if (String(file.mime).indexOf('image/') === 0) {
+        blocks.push({ type: 'image_url', image_url: { url: file.data } });
+      } else {
+        blocks.push({ type: 'file', file: { filename: file.name, file_data: file.data } });
+      }
+    });
+    return blocks;
+  }
+
+  function payload(history, text) {
+    return history
+      .map((turn) => ({ role: turn.role, content: turn.content }))
+      .concat([{ role: 'user', content: parts(text) }]);
   }
 
   async function send() {
@@ -83,7 +92,10 @@ const ChatPage = (() => {
     const text = area.value.trim();
     if (!text) return;
     area.value = '';
-    state.turns.push({ role: 'user', content: text });
+    const history = state.turns.map((turn) => ({ role: turn.role, content: turn.content }));
+    const names = state.files.map((file) => file.name).join(', ');
+    const shown = names ? text + '\n(' + names + ')' : text;
+    state.turns.push({ role: 'user', content: shown });
     paint();
     const seat = { role: 'assistant', content: '', meta: '' };
     state.turns.push(seat);
@@ -99,7 +111,7 @@ const ChatPage = (() => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Admin-Key': AdminAPI.token() },
         signal: state.abort.signal,
-        body: JSON.stringify({ model: state.model, stream: true, messages: payload(text) }),
+        body: JSON.stringify({ model: state.model, stream: true, messages: payload(history, text) }),
       });
       if (!res.ok || !res.body) {
         const info = await res.text();
@@ -161,10 +173,14 @@ const ChatPage = (() => {
   }
 
   function readFile(file, done) {
+    if (file.size > 20 * 1024 * 1024) {
+      UI.toast('That file is larger than 20 MB', 'err');
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => done({ name: file.name, text: String(reader.result).slice(0, 200000) });
+    reader.onload = () => done({ name: file.name, mime: file.type || 'application/octet-stream', data: String(reader.result) });
     reader.onerror = () => UI.toast('The file could not be read', 'err');
-    reader.readAsText(file);
+    reader.readAsDataURL(file);
   }
 
   function render(main) {
