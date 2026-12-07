@@ -1,0 +1,10 @@
+services:
+  todaybridge:
+    build: .
+    image: todaybridge:latest
+    container_name: todaybridge
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/data
