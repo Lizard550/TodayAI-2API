@@ -4,7 +4,7 @@ const ChatPage = (() => {
   function bubble(role, text, meta) {
     const tag = role === 'user' ? 'You' : 'Assistant';
     return (
-      '<div class="msg msg-' + role + '">' +
+      '<div class="msg msg-' + role + (meta === 'failed' ? ' msg-err' : '') + '">' +
         '<div class="msg-top"><span class="msg-who">' + tag + '</span>' +
         (meta ? '<span class="msg-meta">' + UI.esc(meta) + '</span>' : '') +
         '</div>' +
@@ -112,7 +112,7 @@ const ChatPage = (() => {
         const step = await reader.read();
         if (step.done) break;
         buffer += decoder.decode(step.value, { stream: true });
-        const parts = buffer.split('\n');
+        const parts = buffer.split(String.fromCharCode(10));
         buffer = parts.pop();
         for (const line of parts) {
           const trim = line.trim();
@@ -121,6 +121,13 @@ const ChatPage = (() => {
           if (!chunk || chunk === '[DONE]') continue;
           let frame = null;
           try { frame = JSON.parse(chunk); } catch (_) { continue; }
+          if (frame.error) {
+            seat.content = (frame.error && frame.error.message) || String(frame.error);
+            seat.meta = 'failed';
+            node.textContent = seat.content;
+            node.parentNode.classList.add('msg-err');
+            continue;
+          }
           const delta = frame.choices && frame.choices[0] && frame.choices[0].delta;
           if (delta && delta.content) {
             seat.content += delta.content;
@@ -129,7 +136,10 @@ const ChatPage = (() => {
           }
         }
       }
-      seat.meta = Math.round((Date.now() - started) / 100) / 10 + 's';
+      if (!seat.content && seat.meta !== 'failed') {
+        seat.content = 'the model returned an empty answer';
+      }
+      seat.meta = seat.meta === 'failed' ? 'failed' : Math.round((Date.now() - started) / 100) / 10 + 's';
       state.files = [];
       paintFiles();
     } catch (err) {
@@ -139,7 +149,7 @@ const ChatPage = (() => {
           const parsed = JSON.parse(note);
           note = (parsed.error && (parsed.error.message || parsed.error)) || note;
         } catch (_) {}
-        seat.content = seat.content || 'This model cannot be used: ' + note;
+        seat.content = seat.content || note;
         seat.meta = 'failed';
       }
     } finally {
