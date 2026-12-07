@@ -70,7 +70,13 @@ POST /api/auth/sign-in/email-otp                  { "email": "...", "otp": "1234
 The second answer sets the session cookie through `Set-Cookie`. The bridge keeps the
 whole cookie string and writes it to `data.txt`.
 
-Google, one call plus a browser step:
+Google through the connector client, no cookie: the authorize link is built with
+PKCE (`code_challenge_method=S256`), the consent lands on `today-connector://auth/callback`,
+and the code is exchanged at `POST /api/auth/oauth2/token` for an access token and a
+refresh token. The bridge stores those two on a single `oauth|` line in `data.txt` and
+refreshes the access token before it expires. That is the route the panel uses.
+
+Google through the social endpoint, cookie route:
 
 ```
 POST /api/auth/sign-in/social   { "provider": "google", "callbackURL": "https://today.ai" }
@@ -96,7 +102,7 @@ POST /v1/messages
 }
 ```
 
-`isMainChat` true means the main conversation, false needs a `conversationId`.
+The send call accepts `isMainChat` true for the main chat and needs a real `conversationId` otherwise. The history read accepts only `conversationId` and `limit`; sending `isMainChat` there is rejected with `400 common.invalid_request`, which is why the bridge leaves it out.
 
 The answer is not a stream. It carries `threadId`, `messageId` and, in most builds,
 a `canonicalMessage` that already holds the first slice of the reply.
