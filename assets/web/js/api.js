@@ -76,10 +76,14 @@ const AdminAPI = (() => {
     return call('POST', '/admin/keys/' + encodeURIComponent(id) + '/reset');
   }
 
-  function listLogs(q, limit) {
+  function listLogs(q, limit, opts) {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
     if (limit) params.set('limit', String(limit));
+    const window = opts || {};
+    if (window.range) params.set('range', window.range);
+    if (window.from) params.set('from', String(window.from));
+    if (window.to) params.set('to', String(window.to));
     const tail = params.toString();
     return call('GET', '/admin/logs' + (tail ? '?' + tail : ''));
   }
@@ -120,8 +124,16 @@ const AdminAPI = (() => {
     return call('POST', '/admin/login/code', { link });
   }
 
+  function listDocs() {
+    return call('GET', '/admin/docs').then((data) => (data && data.samples) || []);
+  }
+
+  function runDoc(id) {
+    return call('POST', '/admin/docs/run', { id });
+  }
+
   return {
-    token, setToken,
+    token, setToken, call, listDocs, runDoc,
     listKeys, createKey, deleteKey, setStatus, topup, resetCounters,
     state, listLogs, clearLogs, listAccounts, addCookie, removeAccount,
     sendOtp, verifyOtp, oauthLink, oauthCode,
