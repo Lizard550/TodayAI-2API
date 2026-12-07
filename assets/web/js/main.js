@@ -105,7 +105,9 @@
           '<nav class="nav" aria-label="Sections">' +
             '<a class="nav-item" href="#keys" data-view="keys">' + UI.icon('list') + '<span>Keys</span></a>' +
             '<a class="nav-item" href="#accounts" data-view="accounts">' + UI.icon('user') + '<span>Accounts</span></a>' +
+            '<a class="nav-item" href="#chat" data-view="chat">' + UI.icon('spark') + '<span>Chat</span></a>' +
             '<a class="nav-item" href="#logs" data-view="logs">' + UI.icon('clock') + '<span>Logs</span></a>' +
+            '<a class="nav-item" href="#docs" data-view="docs">' + UI.icon('code') + '<span>Docs</span></a>' +
             '<a class="nav-item" href="#settings" data-view="settings">' + UI.icon('sliders') + '<span>Settings</span></a>' +
           '</nav>' +
           '<div class="rail-quota">' +
@@ -206,7 +208,9 @@
     if (!main) return;
     const s = Store.get();
     syncRail();
-    if (s.view === 'logs') renderLogs(main);
+    if (s.view === 'chat') window.ChatPage.render(main);
+    else if (s.view === 'docs') window.DocsPage.render(main);
+    else if (s.view === 'logs') renderLogs(main);
     else if (s.view === 'settings') renderSettings(main);
     else if (s.view === 'accounts') renderAccounts(main);
     else renderKeys(main);
@@ -606,37 +610,117 @@
     });
   }
 
+  function copyText(text, button) {
+    const done = () => {
+      if (!button) return;
+      const was = button.textContent;
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = was; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      return;
+    }
+    fallbackCopy(text, done);
+  }
+
+  function fallbackCopy(text, done) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', 'readonly');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand('copy');
+      done();
+    } catch (err) {
+      UI.toast('Copy failed, select the text by hand', 'warn');
+    }
+    document.body.removeChild(area);
+  }
+
   function socialStart(btn) {
     btn.disabled = true;
     AdminAPI.oauthLink()
       .then((out) => {
+        const before = (Store.get().accounts || []).length;
         const m = UI.modal({
           title: 'Google login',
-          sub: 'Open the link, finish the consent screen, then paste the callback link here. No cookie is needed.',
+          sub: 'Open the link, finish the consent screen, then paste the code or the callback link here.',
           content:
             '<div class="field"><label>Login link</label>' +
-            '<div class="secret" id="f-link" style="word-break:break-all">' + UI.esc(out.link) + '</div></div>' +
-            '<div class="field"><label for="f-back">Callback link</label>' +
-            '<input class="input" id="f-back" spellcheck="false" placeholder="today-connector://auth/callback?code=..."></div>',
+            '<div class="secret" id="f-link" style="word-break:break-all">' + UI.esc(out.link) + '</div>' +
+            '<div class="row" style="margin-top:8px;gap:8px">' +
+            '<button class="btn" data-copy-link>Copy login link</button>' +
+            '<button class="btn" data-copy-send>Send to device</button></div></div>' +
+            '<div class="field"><label for="f-back">Code or callback link</label>' +
+            '<input class="input" id="f-back" spellcheck="false" placeholder="today-connector://auth/callback?code=...">' +
+            '<button class="btn" data-paste style="margin-top:8px">Paste from clipboard</button></div>' +
+            '<div class="field"><div class="d">On a phone the Today app catches the callback, so the page never shows a code. Use the email code login there, or copy the address bar from a device without the app. This window closes by itself as soon as a new account appears.</div></div>',
           footer:
             '<button class="btn" data-close>Close</button>' +
             '<button class="btn" data-open>Open link</button>' +
             '<button class="btn btn-primary" data-go>Finish login</button>',
         });
+        const poll = window.setInterval(async () => {
+          if (!document.body.contains(m.el)) {
+            window.clearInterval(poll);
+            return;
+          }
+          try {
+            await Store.loadAccounts();
+          } catch (err) {
+            return;
+          }
+          const now = (Store.get().accounts || []).length;
+          if (now > before) {
+            window.clearInterval(poll);
+            m.close();
+            paintAccounts();
+            UI.toast('Account connected', 'ok');
+          }
+        }, 4000);
         m.el.querySelector('[data-open]').addEventListener('click', () => {
           window.open(out.link, '_blank', 'noopener');
+        });
+        m.el.querySelector('[data-copy-link]').addEventListener('click', (event) => {
+          copyText(out.link, event.currentTarget);
+        });
+        m.el.querySelector('[data-copy-send]').addEventListener('click', (event) => {
+          const text = 'Login link: ' + out.link;
+          if (navigator.share) {
+            navigator.share({ title: 'Today login', text: text }).catch(() => {});
+            return;
+          }
+          copyText(out.link, event.currentTarget);
+        });
+        m.el.querySelector('[data-paste]').addEventListener('click', async (event) => {
+          try {
+            const text = await navigator.clipboard.readText();
+            if (!text) {
+              UI.toast('The clipboard is empty', 'warn');
+              return;
+            }
+            m.el.querySelector('#f-back').value = text.trim();
+            event.currentTarget.textContent = 'Pasted';
+          } catch (err) {
+            UI.toast('The browser blocked clipboard access, paste it by hand', 'warn');
+          }
         });
         m.el.querySelector('[data-go]').addEventListener('click', async () => {
           const go = m.el.querySelector('[data-go]');
           const link = m.el.querySelector('#f-back').value.trim();
           if (!link) {
-            UI.toast('Paste the callback link first', 'warn');
+            UI.toast('Paste the code or the callback link first', 'warn');
             return;
           }
           go.disabled = true;
           go.textContent = 'Checking';
           try {
             const saved = await AdminAPI.oauthCode(link);
+            window.clearInterval(poll);
             m.close();
             await Store.loadAccounts();
             paintAccounts();
@@ -653,6 +737,7 @@
   }
 
   let logTimer = null;
+  let logWindow = { range: '', from: 0, to: 0 };
 
   function stamp(seconds) {
     const d = new Date(seconds * 1000);
@@ -677,11 +762,46 @@
               'autocomplete="off" spellcheck="false" aria-label="Filter log">' +
           '</label>' +
         '</div>' +
+        '<div class="log-range" id="log-range">' +
+          '<button class="chip" data-range="">All</button>' +
+          '<button class="chip" data-range="24h">24h</button>' +
+          '<button class="chip" data-range="3d">3d</button>' +
+          '<button class="chip" data-range="7d">7d</button>' +
+          '<button class="chip" data-range="30d">30d</button>' +
+          '<span class="log-dates">' +
+            '<input class="input tiny" type="datetime-local" id="log-from" aria-label="From">' +
+            '<span class="sep">to</span>' +
+            '<input class="input tiny" type="datetime-local" id="log-to" aria-label="To">' +
+            '<button class="btn btn-sm" data-act="log-apply">Apply</button>' +
+          '</span>' +
+        '</div>' +
         '<div class="log-head"><span>time</span><span>key</span><span>route</span>' +
           '<span>model</span><span>status</span><span>tokens</span><span>ms</span><span>source</span></div>' +
         '<div class="logs" id="logs"></div>' +
       '</section>';
 
+    document.querySelectorAll('[data-range]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.querySelectorAll('[data-range]').forEach((other) => other.classList.remove('on'));
+        chip.classList.add('on');
+        logWindow = { range: chip.getAttribute('data-range'), from: 0, to: 0 };
+        loadLogs();
+      });
+    });
+    const apply = document.querySelector('[data-act="log-apply"]');
+    if (apply) {
+      apply.addEventListener('click', () => {
+        const from = document.getElementById('log-from').value;
+        const to = document.getElementById('log-to').value;
+        logWindow = {
+          range: '',
+          from: from ? Math.floor(new Date(from).getTime() / 1000) : 0,
+          to: to ? Math.floor(new Date(to).getTime() / 1000) : 0,
+        };
+        document.querySelectorAll('[data-range]').forEach((other) => other.classList.remove('on'));
+        loadLogs();
+      });
+    }
     const input = document.getElementById('log-q');
     let timer = null;
     input.addEventListener('input', () => {
@@ -700,7 +820,7 @@
     const box = document.getElementById('logs');
     if (!box) return;
     const q = (document.getElementById('log-q') || {}).value || '';
-    AdminAPI.listLogs(q, 300)
+    AdminAPI.listLogs(q, 300, logWindow)
       .then((out) => {
         const items = (out && out.logs) || [];
         const sub = document.getElementById('log-sub');
