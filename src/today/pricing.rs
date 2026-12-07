@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::support::error::AppResult;
+use crate::support::error::{AppError, AppResult};
 use crate::today::client::{unwrap_data, Account, Client};
 
 pub struct Pricing {
@@ -51,25 +51,20 @@ impl Client {
         Ok(out)
     }
 
-    pub async fn prepare(&self, account: &Account, model: &str) -> AppResult<()> {
+    pub async fn prepare(&self, account: &Account, model: &str) -> AppResult<String> {
         self.token(account).await?;
-        if model != "today-auto" {
-            self.ensure_model(account, model).await?;
-        }
-        Ok(())
+        self.ensure_model(account, model).await
     }
 
-    pub async fn ensure_model(&self, account: &Account, requested: &str) -> AppResult<()> {
+    pub async fn ensure_model(&self, account: &Account, requested: &str) -> AppResult<String> {
         let want = option_key(requested);
-        if want.is_empty() {
-            return Ok(());
-        }
         let pricing = match self.pricing(account).await {
             Ok(pricing) => pricing,
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(option_key(requested)),
         };
-        if option_key(&pricing.selected_option) == want {
-            return Ok(());
+        let selected = option_key(&pricing.selected_option);
+        if want.is_empty() || selected == want {
+            return Ok(if selected.is_empty() { want } else { selected });
         }
         let mut target = String::new();
         for option in &pricing.options {
@@ -79,14 +74,25 @@ impl Client {
             }
         }
         if target.is_empty() {
-            return Ok(());
+            target = format!("model.{}", want);
         }
         let _ = self
             .put(account, "/v1/pricing/model-option", serde_json::json!({ "optionId": target }))
             .await;
-        Ok(())
+        let after = match self.pricing(account).await {
+            Ok(after) => option_key(&after.selected_option),
+            Err(_) => selected.clone(),
+        };
+        if after != want {
+            return Err(AppError::denied(format!(
+                "the account cannot use model {} because the plan does not offer it",
+                want
+            )));
+        }
+        Ok(after)
     }
 }
+
 
 pub fn option_key(name: &str) -> String {
     let mut key = name.trim().to_lowercase();
