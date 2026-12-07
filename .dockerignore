@@ -1,0 +1,12 @@
+target
+.git
+.github
+*.zip
+keygen.log
+requests.jsonl
+keys.json
+data.txt
+proxy.txt
+login-state.json
+panel
+tmp
