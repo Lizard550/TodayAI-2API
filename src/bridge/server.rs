@@ -40,6 +40,7 @@ pub struct BridgeState {
     cursor: AtomicUsize,
     sticky: Mutex<HashMap<String, (usize, u64)>>,
     pub pending: Mutex<Option<String>>,
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl BridgeState {
@@ -64,6 +65,7 @@ impl BridgeState {
             cursor: AtomicUsize::new(0),
             sticky: Mutex::new(HashMap::new()),
             pending: Mutex::new(None),
+            gates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -129,6 +131,11 @@ impl BridgeState {
         cache.0 = out.clone();
         cache.1 = Some(Instant::now());
         out
+    }
+
+    pub fn gate(&self, uid: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut table = self.gates.lock().unwrap();
+        table.entry(uid.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
     pub async fn pick_account(&self, secret: &str, skip: &[String]) -> Option<Arc<Account>> {
@@ -309,20 +316,25 @@ fn start_turn(
     tokio::spawn(async move {
         let mut skip: Vec<String> = Vec::new();
         let mut account: Option<Arc<Account>> = None;
+        let mut held: Option<tokio::sync::OwnedMutexGuard<()>> = None;
         let mut last = String::from("no account was available for this turn");
         for _ in 0..3 {
             let Some(candidate) = state.pick_account(&secret, &skip).await else {
                 break;
             };
             let name = candidate.masked();
+            let gate = state.gate(&candidate.uid);
+            let hold = gate.lock_owned().await;
             match state.client.prepare(&candidate, &model).await {
                 Ok(effective) => {
                     used.lock().unwrap().clone_from(&effective);
                     label.lock().unwrap().clone_from(&name);
                     account = Some(candidate);
+                    held = Some(hold);
                     break;
                 }
                 Err(err) => {
+                    drop(hold);
                     if err.is_denied() {
                         let _ = tx.send(TurnEvent::Failed(DENIED_TAG.to_string() + &err.to_string())).await;
                         return;
@@ -342,6 +354,7 @@ fn start_turn(
             let _ = tx.send(TurnEvent::Failed(message)).await;
             return;
         };
+        let _guard = held;
         let seen: Vec<String> = Vec::new();
         let turn = match state.client.send(&account, &prompt, None).await {
             Ok(turn) => turn,
