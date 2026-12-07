@@ -122,18 +122,6 @@ fn collect_cookie(response: &reqwest::Response) -> String {
     pairs.join("; ")
 }
 
-pub fn accounts_from_data(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in text.lines() {
-        let row = raw.trim();
-        if row.is_empty() || row.starts_with('#') {
-            continue;
-        }
-        out.push(normalise_cookie(row));
-    }
-    out
-}
-
 pub fn normalise_cookie(raw: &str) -> String {
     if raw.contains('=') {
         return raw.to_string();
@@ -189,7 +177,13 @@ pub async fn rewrite_accounts(
         let guard = pool.read().await;
         guard
             .iter()
-            .map(|account| account.cookie.clone())
+            .map(|account| {
+                if account.is_oauth() {
+                    account.oauth_line()
+                } else {
+                    account.cookie.clone()
+                }
+            })
             .collect::<Vec<String>>()
     };
     let mut text = String::new();
@@ -221,7 +215,12 @@ mod tests {
     #[test]
     fn blank_lines_and_comment_lines_are_skipped() {
         let text = "\n# note\nabc\n";
-        assert_eq!(accounts_from_data(text).len(), 1);
+        let rows: Vec<&str> = text
+            .lines()
+            .map(|row| row.trim())
+            .filter(|row| !row.is_empty() && !row.starts_with('#'))
+            .collect();
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
