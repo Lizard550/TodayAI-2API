@@ -1,0 +1,95 @@
+[
+  {
+    "id": "chat",
+    "title": "Chat completion",
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "note": "OpenAI compatible. The model field travels to the Today account unchanged.",
+    "curl": "curl http://localhost:8787/v1/chat/completions \\\n  -H \"Authorization: Bearer tb_live\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"qwen3.8-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"say hi in five words\"}]}'",
+    "body": "{\"model\":\"qwen3.8-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"say hi in five words\"}]}",
+    "response": "{\n  \"id\": \"chatcmpl-8f2c1d\",\n  \"object\": \"chat.completion\",\n  \"created\": 1796634373,\n  \"model\": \"qwen3.8-flash\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"finish_reason\": \"stop\",\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"Hi there, nice to meet you.\"\n      }\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 12,\n    \"completion_tokens\": 7,\n    \"total_tokens\": 19\n  }\n}"
+  },
+  {
+    "id": "stream",
+    "title": "Chat completion with stream",
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "note": "Same route with stream true. Tokens arrive as server sent events.",
+    "curl": "curl -N http://localhost:8787/v1/chat/completions \\\n  -H \"Authorization: Bearer tb_live\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"qwen3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"count to three\"}]}'",
+    "body": "{\"model\":\"qwen3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"count to three\"}]}",
+    "response": "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"one\"},\"index\":0}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" two three\"},\"index\":0}]}\n\ndata: [DONE]\n"
+  },
+  {
+    "id": "messages",
+    "title": "Anthropic messages",
+    "method": "POST",
+    "path": "/v1/messages",
+    "note": "Anthropic compatible route. It takes x-api-key and the anthropic-version header.",
+    "curl": "curl http://localhost:8787/v1/messages \\\n  -H \"x-api-key: tb_live\" \\\n  -H \"anthropic-version: 2023-06-01\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"qwen3.8-flash\",\"max_tokens\":200,\"messages\":[{\"role\":\"user\",\"content\":\"say hi in five words\"}]}'",
+    "headers": {
+      "x-api-key": "tb_live",
+      "anthropic-version": "2023-06-01"
+    },
+    "body": "{\"model\":\"qwen3.8-flash\",\"max_tokens\":200,\"messages\":[{\"role\":\"user\",\"content\":\"say hi in five words\"}]}",
+    "response": "{\n  \"id\": \"msg_01H8\",\n  \"type\": \"message\",\n  \"role\": \"assistant\",\n  \"model\": \"qwen3.8-flash\",\n  \"content\": [\n    {\n      \"type\": \"text\",\n      \"text\": \"Hi there, nice to meet you.\"\n    }\n  ],\n  \"stop_reason\": \"end_turn\",\n  \"usage\": {\n    \"input_tokens\": 12,\n    \"output_tokens\": 7\n  }\n}"
+  },
+  {
+    "id": "models",
+    "title": "List models",
+    "method": "GET",
+    "path": "/v1/models",
+    "note": "The list follows the plan of the account in use, so it grows when the plan grows.",
+    "curl": "curl http://localhost:8787/v1/models \\\n  -H \"Authorization: Bearer tb_live\"",
+    "response": "{\n  \"object\": \"list\",\n  \"data\": [\n    {\n      \"id\": \"qwen3.8-flash\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    },\n    {\n      \"id\": \"glm-5.3\",\n      \"object\": \"model\",\n      \"created\": 1796634373,\n      \"owned_by\": \"today\"\n    }\n  ]\n}"
+  },
+  {
+    "id": "health",
+    "title": "Health probe",
+    "method": "GET",
+    "path": "/healthz",
+    "note": "Answers without an API key. Use it as a cheap uptime probe.",
+    "curl": "curl http://localhost:8787/health",
+    "response": "{\n  \"ok\": true,\n  \"accounts\": 1,\n  \"usable\": 1,\n  \"uptime\": 352,\n  \"version\": \"0.4.0\"\n}"
+  },
+  {
+    "id": "admin_keys",
+    "title": "Admin: list keys",
+    "method": "GET",
+    "path": "/admin/keys",
+    "auth": "admin",
+    "note": "Admin routes take the panel key in the x-admin-key header.",
+    "curl": "curl http://localhost:8787/admin/keys \\\n  -H \"x-admin-key: admin\"",
+    "response": "{\n  \"keys\": [\n    {\n      \"id\": \"6f1a2c\",\n      \"name\": \"laptop\",\n      \"status\": \"active\",\n      \"rpm\": 60,\n      \"quota\": {\n        \"tokens\": 0,\n        \"requests\": 0,\n        \"used_tokens\": 18422,\n        \"used_requests\": 37\n      }\n    }\n  ]\n}"
+  },
+  {
+    "id": "admin_accounts",
+    "title": "Admin: accounts",
+    "method": "GET",
+    "path": "/admin/accounts",
+    "auth": "admin",
+    "note": "Pool state per account plus the label, plan and cooling window.",
+    "curl": "curl http://localhost:8787/admin/accounts \\\n  -H \"x-admin-key: admin\"",
+    "response": "{\n  \"accounts\": [\n    {\n      \"label\": \"JKaKZ5hXVNL7RdegP5Adl2RMiGi\",\n      \"plan\": \"free\",\n      \"usable\": true,\n      \"cooldown\": 0,\n      \"turns\": 128\n    }\n  ]\n}"
+  },
+  {
+    "id": "admin_logs",
+    "title": "Admin: request log",
+    "method": "GET",
+    "path": "/admin/logs",
+    "auth": "admin",
+    "note": "History lives in database/logs.jsonl, so it survives a restart. Filter by range or by a from and to pair.",
+    "curl": "curl http://localhost:8787/admin/logs?range=24h&limit=20 \\\n  -H \"x-admin-key: admin\"",
+    "response": "{\n  \"total\": 37,\n  \"rows\": [\n    {\n      \"id\": \"9daf791b\",\n      \"at\": 1796634373,\n      \"key\": \"laptop\",\n      \"route\": \"/v1/chat/completions\",\n      \"model\": \"qwen3.8-flash\",\n      \"status\": 200,\n      \"tokens\": 190,\n      \"ms\": 8964,\n      \"ip\": \"127.0.0.1\",\n      \"mode\": \"json\",\n      \"account\": \"JKaKZ5hXVNL7RdegP5Adl2RMiGi\"\n    }\n  ]\n}"
+  },
+  {
+    "id": "admin_add",
+    "title": "Admin: add an account",
+    "method": "POST",
+    "path": "/admin/accounts",
+    "auth": "admin",
+    "note": "Pass a session cookie from a browser that is already logged in.",
+    "curl": "curl http://localhost:8787/admin/accounts \\\n  -H \"x-admin-key: admin\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"cookie\":\"__Secure-better-auth.session_token=...\"}'",
+    "body": "{\"cookie\":\"__Secure-better-auth.session_token=...\"}",
+    "response": "{\n  \"account\": {\n    \"label\": \"JKaKZ5hXVNL7RdegP5Adl2RMiGi\",\n    \"plan\": \"free\"\n  }\n}"
+  }
+]
