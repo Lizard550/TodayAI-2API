@@ -1,0 +1,180 @@
+TODAY BRIDGE
+OpenAI and Anthropic compatible gateway for the Today app
+
+QUICK START
+
+   1. Install the Rust toolchain
+
+      curl https://sh.rustup.rs -sSf | sh
+      source $HOME/.cargo/env
+
+   2. Add one account
+
+      Email code method
+
+      ./run.sh login --email you@gmail.com
+      ./run.sh login-poll --code 123456
+
+      The session cookie is appended to data.txt automatically.
+
+      Google method
+
+      ./run.sh login --oauth
+
+      Open the printed link, finish the Google login in the browser, then copy the
+      __Secure-better-auth.session_token value from the browser cookies and store it.
+
+      ./run.sh login --cookie "__Secure-better-auth.session_token=THE_VALUE"
+
+      Any number of accounts may live in data.txt, one cookie per line.
+
+      You can also paste a whole cookie header straight into data.txt, the bridge
+      keeps it as it is. Lines starting with a hash are ignored.
+
+   3. Create an api key for your clients
+
+      ./run.sh keys add main
+
+      The secret is printed once and is stored in keys.json. Copy it now.
+
+   4. Read the state before the first chat
+
+      ./run.sh probe
+
+      The probe refreshes the api token, reads the profile, the plan and the model
+      list, and it never sends a chat message so no quota is spent.
+
+   5. Start the bridge
+
+      ./run.sh run
+
+      The default port is 8787 and it is set in config.json.
+
+   6. Point a client at the bridge
+
+      OpenAI clients
+
+      OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+      OPENAI_API_KEY=sk-today-...
+
+      Anthropic clients
+
+      ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+      ANTHROPIC_API_KEY=sk-today-...
+
+CONFIG
+
+   config.json holds three things only, the port the bridge listens on, the
+   sleep seconds and the admin key. Leave admin_key empty and the bridge refuses
+   to start, so the panel is never reachable without a key.
+
+      {
+        "settings": { "sleep_seconds": 3600 },
+        "bridge": { "port": 8787 },
+        "admin_key": "put-a-long-random-string-here"
+      }
+
+   Everything else is compiled in: the web origin https://today.ai, the api
+   origin https://today.ai/api/cloud, the token audience https://api.today.ai,
+   the app version and build, the client platform, the timezone and the poll
+   interval and timeout. Editing config.json for those values is not supported
+   because the app identity has to match the installed release.
+
+PANEL
+
+   Open http://127.0.0.1:8787/admin in a browser and paste the admin key. The
+   panel keeps the key in the tab session only and offers three sections:
+
+      keys        create, revoke, top up, reset counters, delete
+      accounts    add a session by pasted cookie, run the email code flow,
+                  open the Google login link, remove an account
+      logs        the last calls with key, route, model, status, tokens,
+                  latency, ip and user agent, filter box and a clear button
+      settings    the runtime snapshot and the endpoint list
+
+   Key secrets look like sk-today- followed by 48 characters. The panel shows
+   the secret once at creation and afterwards only a mask. keys.json holds the
+   secret itself because the bridge has to compare it on every call, so keep
+   that file private.
+
+LOGS
+
+   Every finished call is written to requests.jsonl in the working directory as
+   one json object per line. The panel keeps the last thousand calls in memory
+   and the file grows without limit, so rotate or trim it when it matters. The
+   clear button empties the memory view only.
+
+HEALTH
+
+   /healthz answers without a key and reports the service name, the version,
+   the uptime, the pool size, how many accounts can serve and how many calls
+   were logged. /readyz answers 503 while no account can serve, which is what a
+   load balancer or a container health check should watch.
+
+DOCKER
+
+   docker compose up -d --build starts the bridge with the working directory
+   mounted as /data, so config.json, data.txt, keys.json and requests.jsonl stay
+   on the host. The container health check uses /healthz.
+
+BINDING
+
+   The bridge listens on 0.0.0.0 so a container can reach it. On a host with a
+   public address, start it with TODAY_BIND=127.0.0.1 and let a reverse proxy
+   publish only /v1, /healthz and /readyz. The panel at /admin, and every
+   /admin/... route, should stay on the private side. See SECURITY.md.
+
+DOCS
+
+   docs/API.md      every route with its request and response shape
+   UPSTREAM.md      login, token, chat turn, polling and the failure map
+   SECURITY.md      what is protected, what is not, and how to deploy it
+   FEATURES.md      what is done, what is next, what is blocked
+
+PROXY
+
+   proxy.txt holds one proxy per line in the form scheme://user:pass@host:port.
+   Accounts are matched to proxies by position and the list wraps around, so the
+   first account uses the first proxy. An empty file means a direct connection.
+
+ACCOUNT FILE
+
+   data.txt holds one session cookie per line. Never commit it, it is ignored by
+   git. When the file is missing or empty the bridge still starts so the panel can
+   add the first account.
+
+MODELS
+
+   The model list comes from the account itself. today-auto keeps whatever option
+   the account already selected. Any other name is matched against the account
+   options before the turn starts and it is left alone when there is no match.
+
+MODES
+
+   run         serve the bridge
+   probe       read the account state without sending a chat message
+   keys        add, list or revoke api keys
+   login       email code login, Google link or a pasted cookie
+   login-poll  finish the email code login
+   bg          run in the background with bridge.log
+   screen      run inside a screen session
+   stop        stop the background bridge
+
+ENDPOINTS
+
+   GET  /healthz               plain health answer
+   GET  /v1/models             OpenAI model list
+   POST /v1/chat/completions   OpenAI chat, streaming or whole answer
+   POST /v1/messages           Anthropic messages, streaming or whole answer
+
+   Both routes accept the key in the Authorization bearer header and the
+   Anthropic route also accepts the x-api-key header.
+
+NOTES
+
+   Today runs its tools on the phone, so the bridge is a model provider only. It
+   does not forward bridge side tools upstream.
+
+   The upstream answers a finished message, not a token stream. The bridge polls
+   the conversation and turns the growing text into server sent events, so the
+   first byte arrives after the first poll cycle.
