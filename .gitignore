@@ -1,0 +1,8 @@
+/target
+keys.json
+login-state.json
+data.txt
+proxy.txt
+requests.jsonl
+*.log
+*.zip
