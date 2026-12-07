@@ -44,6 +44,10 @@ Admin routes answer with `{ "error": { "message": "..." } }`.
 
 ### GET /healthz
 
+`/admin/models` returns the model list for the panel picker. `/admin/chat` forwards an OpenAI request to the bridge with the first active key and streams the answer back, so the panel chat never needs a key of its own. `/admin/docs` returns the sample catalogue and `/admin/docs/run` executes one sample server side with `{"id": "chat"}`.
+
+Every call is appended to `database/logs.jsonl`, so the history survives a restart. The file is capped at 24 MB and rotates to `logs.1.jsonl`. Filter with `range` (`24h`, `3d`, `7d`, `30d`, `all`) or with an explicit `from` and `to` epoch pair.
+
 ```json
 {
   "status": "ok",
@@ -263,7 +267,11 @@ Top up adds to the token allowance, reset clears the counters:
 ### Logs
 
 ```
-GET    /admin/logs?limit=200&q=hermes
+GET    /admin/models
+POST   /admin/chat
+GET    /admin/docs
+POST   /admin/docs/run
+GET    /admin/logs?limit=200&q=hermes&range=24h&from=&to=
 DELETE /admin/logs
 ```
 
@@ -324,8 +332,22 @@ POST /admin/login/social   {}
 
 `otp` answers `{ "sent": true, "email": "..." }`. `verify` verifies the code, stores
 the session cookie and answers `{ "saved": true, "label": "user_1 ...a91c" }`.
-`social` answers `{ "link": "https://..." }`: the operator opens it, finishes the
-Google login and pastes the cookie back through `POST /admin/accounts` or the panel.
+`oauth` answers `{ "link": "https://..." }` with a PKCE challenge held in memory. The
+operator opens it, finishes the Google consent screen and pastes the **callback link**
+the browser lands on into `POST /admin/login/code`. The bridge trades that code for an
+access token and a refresh token at `/api/auth/oauth2/token` and stores them, so no
+cookie is ever copied:
+
+```json
+{ "link": "today-connector://auth/callback?code=abc123&state=xyz" }
+```
+
+The answer is `{ "saved": true, "label": "user_1 ...a91c" }`. A refresh token is used
+when the access token nears its hour, and the new line is written back to `data.txt`.
+
+`social` stays for the older cookie route: it answers a plain sign in link with the
+web callback and the operator pastes the cookie from devtools, which is only needed
+when a browser on the bridge host cannot be used.
 
 The same two flows exist from the command line, which avoids putting a code into a
 browser tab:
