@@ -11,6 +11,8 @@ pub const MOTION_CSS: &str = include_str!("../../assets/web/css/motion.css");
 pub const API_JS: &str = include_str!("../../assets/web/js/api.js");
 pub const STORE_JS: &str = include_str!("../../assets/web/js/store.js");
 pub const COMPONENTS_JS: &str = include_str!("../../assets/web/js/components.js");
+pub const DOCS_JS: &str = include_str!("../../assets/web/js/docs.js");
+pub const CHAT_JS: &str = include_str!("../../assets/web/js/chat.js");
 pub const MAIN_JS: &str = include_str!("../../assets/web/js/main.js");
 
 pub fn router() -> Router {
@@ -25,6 +27,8 @@ pub fn router() -> Router {
         .route("/admin/assets/js/api.js", get(js_api))
         .route("/admin/assets/js/store.js", get(js_store))
         .route("/admin/assets/js/components.js", get(js_components))
+        .route("/admin/assets/js/docs.js", get(js_docs))
+        .route("/admin/assets/js/chat.js", get(js_chat))
         .route("/admin/assets/js/main.js", get(js_main))
 }
 
@@ -33,7 +37,15 @@ async fn page() -> Response {
 }
 
 fn text(kind: &'static str, body: &'static str) -> Response {
-    (StatusCode::OK, [("content-type", kind)], body).into_response()
+    (
+        StatusCode::OK,
+        [
+            ("content-type", kind),
+            ("cache-control", "no-store, max-age=0"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn css_tokens() -> Response {
@@ -62,6 +74,14 @@ async fn js_store() -> Response {
 
 async fn js_components() -> Response {
     text("application/javascript; charset=utf-8", COMPONENTS_JS)
+}
+
+async fn js_docs() -> Response {
+    text("application/javascript; charset=utf-8", DOCS_JS)
+}
+
+async fn js_chat() -> Response {
+    text("application/javascript; charset=utf-8", CHAT_JS)
 }
 
 async fn js_main() -> Response {
