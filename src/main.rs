@@ -738,10 +738,6 @@ async fn run_server() {
         "The panel is served on the same port {} with the admin key",
         config.bridge.port
     ));
-    if let Some(found) = crate::net::cloudflared::verify(config.bridge.port).await {
-        ly("A tunnel is already live for this port");
-        lg(&format!("{}/v1", found.url));
-    }
     tokio::spawn(async {
         if tokio::signal::ctrl_c().await.is_ok() {
             println!();
@@ -750,8 +746,20 @@ async fn run_server() {
         }
     });
     let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    if let Err(err) = axum::serve(listener, service).await {
-        lr(&format!("The bridge server stopped unexpectedly: {}", err));
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, service).await {
+            lr(&format!("The bridge server stopped unexpectedly: {}", err));
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    if let Some(found) = crate::net::cloudflared::status(config.bridge.port) {
+        ly("A tunnel is already live for this port");
+        if crate::net::cloudflared::responds(&found.url).await {
+            lg(&format!("{}/v1", found.url));
+        } else {
+            ly("The public link has not answered yet so it may still be warming up");
+        }
     }
+    tokio::time::sleep(std::time::Duration::from_secs(u32::MAX as u64)).await;
     let _ = DEFAULT_PORT;
 }

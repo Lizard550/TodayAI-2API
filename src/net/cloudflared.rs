@@ -295,24 +295,19 @@ async fn answers(url: &str) -> bool {
     }
 }
 
-fn warming(found: &Tunnel) -> bool {
-    if found.at == 0 {
-        return false;
-    }
-    crate::admin::keys::now_secs().saturating_sub(found.at) < 90
+pub async fn responds(url: &str) -> bool {
+    answers(url).await
 }
 
 pub async fn verify(port: u16) -> Option<Tunnel> {
     let found = status(port)?;
-    if answers(&found.url).await {
-        return Some(found);
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    if answers(&found.url).await {
-        return Some(found);
-    }
-    if warming(&found) {
-        return Some(found);
+    for attempt in 0..3 {
+        if answers(&found.url).await {
+            return Some(found);
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
     None
 }
@@ -327,17 +322,28 @@ pub async fn verify_any() -> Option<Tunnel> {
 }
 
 pub fn stop() -> bool {
-    let Some(found) = read_state().or_else(any_status) else {
-        let _ = fs::remove_file(STATE_FILE);
-        return false;
-    };
-    let stopped = kill(found.pid);
+    let mut pids: Vec<u32> = Vec::new();
+    if let Some(found) = read_state() {
+        pids.push(found.pid);
+    }
+    for (pid, cmd) in processes() {
+        if cmd.contains("cloudflared") && !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    }
+    let mut stopped = false;
+    for pid in pids {
+        if kill(pid) {
+            stopped = true;
+        }
+    }
     let _ = fs::remove_file(STATE_FILE);
     stopped
 }
 
 fn find_url(text: &str) -> Option<String> {
     let mut rest = text;
+    let mut last: Option<String> = None;
     while let Some(index) = rest.find("https://") {
         let tail = &rest[index..];
         let end = tail
@@ -347,23 +353,25 @@ fn find_url(text: &str) -> Option<String> {
             .unwrap_or(tail.len());
         let candidate = &tail[..end];
         if candidate.contains("trycloudflare.com") {
-            return Some(candidate.to_string());
+            last = Some(candidate.to_string());
         }
         rest = &tail[end.min(tail.len())..];
         if rest.is_empty() {
             break;
         }
     }
-    None
+    last
 }
 
 pub async fn start(port: u16) -> AppResult<Tunnel> {
-    if let Some(found) = status(port) {
+    if let Some(found) = verify(port).await {
         return Ok(found);
     }
-    if let Some(old) = any_status() {
-        let _ = kill(old.pid);
-        let _ = fs::remove_file(STATE_FILE);
+    if status(port).is_some() || any_status().is_some() {
+        crate::support::log::ly(
+            "The old tunnel process was still around but its link did not answer",
+        );
+        let _ = stop();
     }
     let binary = ensure_binary().await?;
     fs::create_dir_all("database")
@@ -415,6 +423,19 @@ pub async fn start(port: u16) -> AppResult<Tunnel> {
         return Err(AppError::io(String::from(
             "the tunnel link did not appear in time, check database/tunnel.log",
         )));
+    }
+    let warm = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < warm {
+        if answers(&url).await {
+            break;
+        }
+        if !matches(pid, port) {
+            let _ = fs::remove_file(STATE_FILE);
+            return Err(AppError::io(String::from(
+                "cloudflared stopped before the link answered, check database/tunnel.log",
+            )));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let at = crate::admin::keys::now_secs();
     let state = json!({ "url": url, "port": port, "pid": pid, "at": at });
