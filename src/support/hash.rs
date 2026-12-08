@@ -121,7 +121,10 @@ mod tests {
 
     #[test]
     fn a_known_string_hashes_to_its_known_digest() {
-        let hex: String = digest(b"abc").iter().map(|byte| format!("{:02x}", byte)).collect();
+        let hex: String = digest(b"abc")
+            .iter()
+            .map(|byte| format!("{:02x}", byte))
+            .collect();
         assert_eq!(
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -130,7 +133,10 @@ mod tests {
 
     #[test]
     fn base64_url_keeps_sixty_four_letters_and_no_padding() {
-        assert_eq!(base64_url(b"any carnal pleasure."), "YW55IGNhcm5hbCBwbGVhc3VyZS4");
+        assert_eq!(
+            base64_url(b"any carnal pleasure."),
+            "YW55IGNhcm5hbCBwbGVhc3VyZS4"
+        );
         assert_eq!(base64_url(&[0xfb, 0xff]), "-_8");
     }
 }

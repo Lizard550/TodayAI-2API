@@ -62,7 +62,10 @@ mod tests {
 
     #[test]
     fn clean_text_removes_the_banned_symbols() {
-        assert_eq!(clean_text("quota (denied) [429]", "unknown"), "quota denied 429");
+        assert_eq!(
+            clean_text("quota (denied) [429]", "unknown"),
+            "quota denied 429"
+        );
     }
 
     #[test]

@@ -61,4 +61,11 @@ impl AppError {
     pub fn is_denied(&self) -> bool {
         matches!(self, AppError::Denied(_))
     }
+
+    pub fn is_quota(&self) -> bool {
+        match self {
+            AppError::Upstream(msg) => msg.contains("status 429"),
+            _ => false,
+        }
+    }
 }
