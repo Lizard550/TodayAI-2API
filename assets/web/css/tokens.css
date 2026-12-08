@@ -1,31 +1,70 @@
 :root {
   color-scheme: dark;
   --bg: #08080a;
-  --surface-1: rgba(255, 255, 255, 0.055);
+  --bg-soft: #0c0c0f;
+  --surface-1: rgba(255, 255, 255, 0.072);
   --surface-2: rgba(255, 255, 255, 0.095);
   --surface-3: rgba(255, 255, 255, 0.14);
-  --surface-pop: rgba(30, 30, 33, 0.86);
+  --surface-4: rgba(255, 255, 255, 0.19);
+  --surface-hero: rgba(255, 255, 255, 0.105);
+  --surface-pop: rgba(38, 38, 43, 0.72);
   --fill: rgba(118, 118, 128, 0.24);
+  --track: rgba(255, 255, 255, 0.07);
+  --fill-muted: rgba(255, 255, 255, 0.22);
+  --pill: rgba(255, 255, 255, 0.155);
+  --hover: rgba(255, 255, 255, 0.03);
+  --hover-soft: rgba(255, 255, 255, 0.022);
+  --rail-bg: rgba(255, 255, 255, 0.022);
+  --drawer-bg: rgba(30, 30, 35, 0.68);
+  --drawer-edge: rgba(255, 255, 255, 0.16);
+  --drawer-shadow: -18px 0 60px -28px rgba(0, 0, 0, 0.95);
+  --scrim: rgba(0, 0, 0, 0.3);
+  --mbar-bg: rgba(10, 10, 13, 0.72);
+  --code-bg: rgba(0, 0, 0, 0.32);
+  --code-fg: rgba(233, 236, 245, 0.88);
+  --code-top: rgba(255, 255, 255, 0.035);
   --sep: rgba(255, 255, 255, 0.075);
   --hairline: rgba(255, 255, 255, 0.12);
   --hairline-2: rgba(255, 255, 255, 0.18);
   --label: #f5f5f7;
   --label-2: rgba(235, 235, 245, 0.62);
   --label-3: rgba(235, 235, 245, 0.34);
-  --blue: #0a84ff;
-  --blue-hi: #3d9dff;
-  --blue-a: rgba(10, 132, 255, 0.16);
+  --accent: #0a84ff;
+  --accent-hi: #3d9dff;
+  --accent-lo: #0a84ff;
+  --accent-a: rgba(10, 132, 255, 0.16);
   --green: #30d158;
   --green-a: rgba(48, 209, 88, 0.15);
   --orange: #ff9f0a;
   --orange-a: rgba(255, 159, 10, 0.15);
   --red: #ff453a;
   --red-a: rgba(255, 69, 58, 0.15);
+  --danger-fg: #ff8b84;
+  --accent-fg: #4da2ff;
+  --accent-fg-hi: #6fb4ff;
+  --shadow-panel:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 12px 32px -14px rgba(0, 0, 0, 0.85);
+  --shadow-raise:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
+    0 18px 44px -18px rgba(0, 0, 0, 0.95);
+  --shadow-pop:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 34px 80px -24px rgba(0, 0, 0, 1);
+  --glow-accent: 0 1px 3px rgba(0, 0, 0, 0.38);
+  --thumb-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.55);
+  --backdrop-1: rgba(255, 255, 255, 0.155);
+  --backdrop-2: rgba(255, 255, 255, 0.07);
+  --scroll: rgba(255, 255, 255, 0.14);
+  --scroll-hi: rgba(255, 255, 255, 0.24);
   --r-xs: 7px;
   --r-sm: 10px;
   --r-md: 13px;
   --r-lg: 16px;
   --r-xl: 22px;
+  --r-2xl: 26px;
   --r-pill: 999px;
   --sp-1: 4px;
   --sp-2: 8px;
@@ -34,34 +73,96 @@
   --sp-5: 22px;
   --sp-6: 30px;
   --sp-7: 44px;
-  --shadow-panel:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
-    0 12px 32px -14px rgba(0, 0, 0, 0.85);
-  --shadow-raise:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.40),
-    0 18px 44px -18px rgba(0, 0, 0, 0.95);
-  --shadow-pop:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 34px 80px -24px rgba(0, 0, 0, 1);
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
   --spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+  --spring-soft: cubic-bezier(0.34, 1.18, 0.64, 1);
   --dur-1: 140ms;
   --dur-2: 240ms;
   --dur-3: 380ms;
+  --dur-4: 560ms;
   --rail: 232px;
+  --mbar-h: 59px;
   --content-max: 1140px;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --t-display: clamp(20px, 0.4vw + 17px, 23px);
+  --t-body: 13.5px;
+  --t-small: 12.5px;
+  --t-micro: 11px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
-    "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+    "Segoe UI Variable", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #e8ebf1;
+  --bg-soft: #f3f5f9;
+  --surface-1: rgba(255, 255, 255, 0.66);
+  --surface-2: rgba(255, 255, 255, 0.78);
+  --surface-3: rgba(255, 255, 255, 0.9);
+  --surface-4: rgba(255, 255, 255, 0.97);
+  --surface-hero: rgba(255, 255, 255, 0.8);
+  --surface-pop: rgba(252, 252, 254, 0.82);
+  --fill: rgba(118, 118, 128, 0.12);
+  --track: rgba(60, 60, 67, 0.1);
+  --fill-muted: rgba(60, 60, 67, 0.22);
+  --pill: rgba(255, 255, 255, 0.86);
+  --hover: rgba(60, 60, 67, 0.045);
+  --hover-soft: rgba(60, 60, 67, 0.028);
+  --rail-bg: rgba(255, 255, 255, 0.5);
+  --drawer-bg: rgba(250, 251, 253, 0.82);
+  --drawer-edge: rgba(255, 255, 255, 0.9);
+  --drawer-shadow: 0 26px 64px -26px rgba(20, 24, 40, 0.38);
+  --scrim: rgba(22, 26, 38, 0.16);
+  --mbar-bg: rgba(246, 247, 250, 0.78);
+  --code-bg: rgba(60, 60, 67, 0.045);
+  --code-fg: #2b2b30;
+  --code-top: rgba(60, 60, 67, 0.03);
+  --sep: rgba(60, 60, 67, 0.09);
+  --hairline: rgba(60, 60, 67, 0.1);
+  --hairline-2: rgba(60, 60, 67, 0.16);
+  --label: #17171a;
+  --label-2: rgba(60, 60, 67, 0.6);
+  --label-3: rgba(60, 60, 67, 0.38);
+  --accent: #007aff;
+  --accent-hi: #2f90ff;
+  --accent-lo: #007aff;
+  --accent-a: rgba(0, 122, 255, 0.1);
+  --green: #34c759;
+  --green-a: rgba(52, 199, 89, 0.12);
+  --orange: #ff9500;
+  --orange-a: rgba(255, 149, 0, 0.12);
+  --red: #ff3b30;
+  --red-a: rgba(255, 59, 48, 0.1);
+  --danger-fg: #d70015;
+  --accent-fg: #0063cc;
+  --accent-fg-hi: #0059b8;
+  --shadow-panel:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 14px 34px -20px rgba(0, 0, 0, 0.32);
+  --shadow-raise:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 2px 6px rgba(0, 0, 0, 0.06),
+    0 20px 48px -22px rgba(0, 0, 0, 0.3);
+  --shadow-pop:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 28px 70px -22px rgba(0, 0, 0, 0.32);
+  --glow-accent: 0 1px 3px rgba(0, 0, 0, 0.12);
+  --thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  --backdrop-1: rgba(255, 255, 255, 0.95);
+  --backdrop-2: rgba(186, 202, 224, 0.5);
+  --scroll: rgba(60, 60, 67, 0.22);
+  --scroll-hi: rgba(60, 60, 67, 0.36);
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-1: 0ms;
     --dur-2: 0ms;
     --dur-3: 0ms;
+    --dur-4: 0ms;
   }
 }

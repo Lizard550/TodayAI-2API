@@ -1,45 +1,64 @@
-.rows.fresh .row {
-  animation: row-in var(--dur-3) var(--ease) both;
+#main > * {
+  animation: view-in var(--dur-3) var(--ease-out) both;
 }
-.rows.fresh .row:nth-child(1) { animation-delay: 0ms; }
-.rows.fresh .row:nth-child(2) { animation-delay: 28ms; }
-.rows.fresh .row:nth-child(3) { animation-delay: 56ms; }
-.rows.fresh .row:nth-child(4) { animation-delay: 84ms; }
-.rows.fresh .row:nth-child(5) { animation-delay: 112ms; }
-.rows.fresh .row:nth-child(n + 6) { animation-delay: 140ms; }
+#main > *:nth-child(1) { animation-delay: 0ms; }
+#main > *:nth-child(2) { animation-delay: 60ms; }
+#main > *:nth-child(3) { animation-delay: 105ms; }
+#main > *:nth-child(4) { animation-delay: 145ms; }
+#main > *:nth-child(n + 5) { animation-delay: 175ms; }
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.rows > .row {
+  animation: row-in var(--dur-3) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 32ms);
+}
 @keyframes row-in {
-  from { transform: translateY(6px); }
-  to { transform: none; }
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
 }
+.doc-card {
+  animation: row-in var(--dur-4) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 55ms);
+}
+.msg.msg-new { animation: msg-in var(--dur-3) var(--spring-soft) both; }
 .spin { animation: spin 900ms linear infinite; }
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
-.bump { animation: bump var(--dur-2) var(--ease); }
+.bump { animation: bump var(--dur-2) var(--ease-out); }
 @keyframes bump {
   0% { transform: scale(1); }
-  40% { transform: scale(1.055); }
+  40% { transform: scale(1.06); }
   100% { transform: scale(1); }
 }
 .lift {
   transition:
-    transform var(--dur-2) var(--ease),
-    border-color var(--dur-2) var(--ease);
+    transform var(--dur-3) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-3) var(--ease-out);
 }
 @media (hover: hover) {
   .lift:hover {
     transform: translateY(-1px);
     border-color: var(--hairline-2);
+    box-shadow: var(--shadow-raise);
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
     transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+    transition-delay: 0ms !important;
   }
-  .rows.fresh .row { animation: none; }
+  .rows > .row,
+  .doc-card,
+  #main > *,
+  .msg.msg-new { animation: none; }
 }
