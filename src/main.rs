@@ -20,7 +20,11 @@ use crate::today::client::Account;
 use crate::today::Client;
 
 #[derive(Parser)]
-#[command(name = "todaybridge", version, about = "OpenAI and Anthropic compatible bridge for Today")]
+#[command(
+    name = "todaybridge",
+    version,
+    about = "OpenAI and Anthropic compatible bridge for Today"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -53,6 +57,20 @@ enum Commands {
         #[arg(long)]
         link: String,
     },
+    Tunnel {
+        #[command(subcommand)]
+        action: TunnelAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum TunnelAction {
+    Start {
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    Stop,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -91,6 +109,56 @@ async fn main() {
         } => run_login(email, oauth, cookie).await,
         Commands::LoginPoll { code } => run_login_poll(code).await,
         Commands::LoginCode { link } => run_login_code(link).await,
+        Commands::Tunnel { action } => run_tunnel(action).await,
+    }
+}
+
+async fn run_tunnel(action: TunnelAction) {
+    let configured = Config::load()
+        .map(|cfg| cfg.bridge.port)
+        .unwrap_or(DEFAULT_PORT);
+    match action {
+        TunnelAction::Start { port } => {
+            let target = port.unwrap_or(configured);
+            if let Some(found) = crate::net::cloudflared::verify(target).await {
+                ly(&format!("A tunnel is already live for port {}", found.port));
+                lg(&format!("{}/v1", found.url));
+                return;
+            }
+            match crate::net::cloudflared::start(target).await {
+                Ok(found) => {
+                    ly(&format!("The tunnel is live for port {}", found.port));
+                    lg(&format!("{}/v1", found.url));
+                    lg("Stop it with ./run.sh kill tunnel");
+                }
+                Err(err) => lr(&err.to_string()),
+            }
+        }
+        TunnelAction::Stop => {
+            if crate::net::cloudflared::stop() {
+                lg("The tunnel was stopped");
+            } else {
+                ly("No tunnel was running");
+            }
+        }
+        TunnelAction::Status => {
+            if let Some(found) = crate::net::cloudflared::verify(configured).await {
+                lg("A tunnel is live for the configured port");
+                lg(&format!("{}/v1", found.url));
+                lg(&format!("Port {} with process {}", found.port, found.pid));
+            } else if let Some(other) = crate::net::cloudflared::verify_any().await {
+                ly(&format!(
+                    "A tunnel is live for port {}, but config.json points at {}",
+                    other.port, configured
+                ));
+                lg(&format!("{}/v1", other.url));
+            } else if crate::net::cloudflared::any_status().is_some() {
+                lr("A tunnel process exists but the public link does not answer");
+                ly("Check database/tunnel.log and restart the tunnel");
+            } else {
+                ly("No tunnel is live");
+            }
+        }
     }
 }
 
@@ -242,7 +310,10 @@ async fn run_login_code(link: String) {
         }
     };
     let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let verifier = value.get("verifier").and_then(|item| item.as_str()).unwrap_or("");
+    let verifier = value
+        .get("verifier")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
     if verifier.is_empty() {
         lr("The pending login state carries no oauth verifier");
         return;
@@ -286,7 +357,10 @@ async fn run_login_poll(code: String) {
         }
     };
     let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let email = value.get("email").and_then(|item| item.as_str()).unwrap_or("");
+    let email = value
+        .get("email")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
     if email.is_empty() {
         lr("The pending login state carries no email address");
         return;
@@ -304,7 +378,21 @@ async fn run_login_poll(code: String) {
     }
 }
 
-fn load_accounts(client: &Client) -> Result<Vec<Arc<Account>>, String> {
+fn data_stamp() -> (u64, u64) {
+    let meta = match std::fs::metadata(DATA_FILE) {
+        Ok(meta) => meta,
+        Err(_) => return (0, 0),
+    };
+    let at = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|span| span.as_secs())
+        .unwrap_or(0);
+    (at, meta.len())
+}
+
+fn load_accounts(client: &Client) -> Result<Vec<Account>, String> {
     let text = std::fs::read_to_string(DATA_FILE).unwrap_or_default();
     let mut rows: Vec<String> = Vec::new();
     for row in text.lines() {
@@ -323,7 +411,13 @@ fn load_accounts(client: &Client) -> Result<Vec<Arc<Account>>, String> {
     for (index, row) in rows.iter().enumerate() {
         let proxy = client.proxy_for(index);
         if let Some(url) = proxy.as_deref() {
-            ly(&format!("Using proxy {}", crate::net::mask_url(url)));
+            ly(&format!(
+                "Using proxy {}",
+                crate::net::Proxy {
+                    url: String::from(url)
+                }
+                .masked()
+            ));
         }
         let account = match crate::today::oauth::decode(row) {
             Some(tokens) => {
@@ -332,15 +426,20 @@ fn load_accounts(client: &Client) -> Result<Vec<Arc<Account>>, String> {
             }
             None => {
                 let cookie = auth::normalise_cookie(row);
-                Account::new(cookie.clone(), auth::device_id(&cookie), String::new(), proxy)
+                Account::new(
+                    cookie.clone(),
+                    auth::device_id(&cookie),
+                    String::new(),
+                    proxy,
+                )
             }
         };
-        out.push(Arc::new(account));
+        out.push(account);
     }
     Ok(out)
 }
 
-async fn resolve_accounts(client: &Client, accounts: Vec<Arc<Account>>) -> Vec<Arc<Account>> {
+async fn resolve_accounts(client: &Client, accounts: Vec<Account>) -> Vec<Arc<Account>> {
     let mut out = Vec::new();
     for account in accounts {
         let mut uid = String::new();
@@ -358,7 +457,8 @@ async fn resolve_accounts(client: &Client, accounts: Vec<Arc<Account>>) -> Vec<A
                         err
                     ));
                     if attempt < 3 {
-                        tokio::time::sleep(std::time::Duration::from_secs(attempt as u64 * 10)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(attempt as u64 * 10))
+                            .await;
                     }
                 }
             }
@@ -376,7 +476,10 @@ async fn resolve_accounts(client: &Client, accounts: Vec<Arc<Account>>) -> Vec<A
             uid,
             account.proxy.clone(),
         );
-        lg(&format!("Account {} is ready for chat traffic", ready.masked()));
+        lg(&format!(
+            "Account {} is ready for chat traffic",
+            ready.masked()
+        ));
         out.push(Arc::new(ready));
     }
     out
@@ -404,8 +507,14 @@ async fn run_trace(text: String) {
         std::process::exit(1);
     };
     lg(&format!("Tracing one turn on account {}", account.masked()));
-    let before = client.history(&account, "main", 24).await.unwrap_or_default();
-    ly(&format!("The chat shows {} messages before the turn", before.len()));
+    let before = client
+        .history(&account, "main", 24)
+        .await
+        .unwrap_or_default();
+    ly(&format!(
+        "The chat shows {} messages before the turn",
+        before.len()
+    ));
     let turn = match client.send(&account, &text, None).await {
         Ok(turn) => turn,
         Err(err) => {
@@ -461,7 +570,8 @@ fn short(value: &str) -> String {
 }
 
 async fn build_client() -> Result<(Config, Client), String> {
-    let config = Config::load().map_err(|err| format!("The configuration could not be loaded: {}", err))?;
+    let config =
+        Config::load().map_err(|err| format!("The configuration could not be loaded: {}", err))?;
     let proxies = net::read(Path::new(PROXY_FILE)).unwrap_or_default();
     let client = Client::new(config.clone(), &proxies)
         .map_err(|err| format!("The http layer could not start: {}", err))?;
@@ -506,7 +616,10 @@ async fn run_probe() {
         Err(err) => lr(&format!("The plan could not be read and {}", err)),
     }
     match client.models(account).await {
-        Ok(models) => lg(&format!("The account offers {} model entries", models.len())),
+        Ok(models) => lg(&format!(
+            "The account offers {} model entries",
+            models.len()
+        )),
         Err(err) => lr(&format!("The model list could not be read and {}", err)),
     }
     lg("The probe finished without sending any chat message");
@@ -533,7 +646,10 @@ async fn run_server() {
             Vec::new()
         }
     };
-    ly(&format!("Loaded {} session cookie account entries", accounts.len()));
+    ly(&format!(
+        "Loaded {} session cookie account entries",
+        accounts.len()
+    ));
     let client = Arc::new(client);
     let empty = accounts.is_empty();
     let ledger = match Ledger::load(Path::new(KEYS_FILE)) {
@@ -564,12 +680,56 @@ async fn run_server() {
             *pool = ready;
         });
     }
+    {
+        let watch_state = state.clone();
+        let watch_client = client.clone();
+        tokio::spawn(async move {
+            let mut last = data_stamp();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let now = data_stamp();
+                if now == last {
+                    continue;
+                }
+                last = now;
+                let rows = match load_accounts(&watch_client) {
+                    Ok(rows) => rows,
+                    Err(err) => {
+                        ly(&err);
+                        continue;
+                    }
+                };
+                let old = watch_state.pool.read().await.clone();
+                let mut fresh: Vec<Arc<Account>> = Vec::new();
+                for mut account in rows {
+                    if let Some(hit) = old.iter().find(|item| {
+                        item.cookie == account.cookie && item.device_id == account.device_id
+                    }) {
+                        fresh.push(hit.clone());
+                        continue;
+                    }
+                    if account.uid.is_empty() {
+                        account.uid = auth::resolve_uid(&watch_client, &account)
+                            .await
+                            .unwrap_or_default();
+                    }
+                    fresh.push(Arc::new(account));
+                }
+                let count = fresh.len();
+                *watch_state.pool.write().await = fresh;
+                lg(&format!("The account pool now holds {} entries", count));
+            }
+        });
+    }
     let app = bridge::server::router(state);
     let addr = format!("{}:{}", crate::config::bind_host(), config.bridge.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         Err(err) => {
-            lr(&format!("The bridge port {} could not be bound: {}", addr, err));
+            lr(&format!(
+                "The bridge port {} could not be bound: {}",
+                addr, err
+            ));
             std::process::exit(1);
         }
     };
@@ -578,6 +738,10 @@ async fn run_server() {
         "The panel is served on the same port {} with the admin key",
         config.bridge.port
     ));
+    if let Some(found) = crate::net::cloudflared::verify(config.bridge.port).await {
+        ly("A tunnel is already live for this port");
+        lg(&format!("{}/v1", found.url));
+    }
     tokio::spawn(async {
         if tokio::signal::ctrl_c().await.is_ok() {
             println!();
