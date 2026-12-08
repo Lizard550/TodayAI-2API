@@ -1,3 +1,4 @@
+pub mod cloudflared;
 pub mod proxy;
 
-pub use proxy::{mask_url, pick, read, Proxy};
+pub use proxy::{pick, read, Proxy};

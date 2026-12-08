@@ -66,8 +66,9 @@ pub struct Ledger {
 impl Ledger {
     pub fn load(path: &Path) -> AppResult<Ledger> {
         let store = match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str::<Store>(&text)
-                .map_err(|err| AppError::json(format!("{} is not valid: {}", path.display(), err)))?,
+            Ok(text) => serde_json::from_str::<Store>(&text).map_err(|err| {
+                AppError::json(format!("{} is not valid: {}", path.display(), err))
+            })?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Store::default(),
             Err(err) => {
                 return Err(AppError::io(format!(
@@ -85,10 +86,15 @@ impl Ledger {
 
     pub async fn save(&self) -> AppResult<()> {
         let store = self.store.lock().await;
-        let text = serde_json::to_string_pretty(&*store)
-            .map_err(|err| AppError::json(format!("the key store could not be encoded: {}", err)))?;
+        let text = serde_json::to_string_pretty(&*store).map_err(|err| {
+            AppError::json(format!("the key store could not be encoded: {}", err))
+        })?;
         std::fs::write(&self.path, text).map_err(|err| {
-            AppError::io(format!("{} could not be written: {}", self.path.display(), err))
+            AppError::io(format!(
+                "{} could not be written: {}",
+                self.path.display(),
+                err
+            ))
         })
     }
 

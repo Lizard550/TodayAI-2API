@@ -9,6 +9,7 @@ pub struct ChatRequest {
     pub prompt: String,
     pub stream: bool,
     pub media: Vec<Media>,
+    pub include_usage: bool,
 }
 
 pub fn parse(body: &Value) -> AppResult<ChatRequest> {
@@ -64,11 +65,16 @@ pub fn parse(body: &Value) -> AppResult<ChatRequest> {
         .unwrap_or("today-auto")
         .to_string();
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let include_usage = body
+        .pointer("/stream_options/include_usage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(ChatRequest {
         model,
         prompt,
         stream,
         media,
+        include_usage,
     })
 }
 
@@ -115,6 +121,21 @@ pub fn reasoning_chunk(id: &str, model: &str, delta: &str) -> Value {
                 "finish_reason": Value::Null
             }
         ]
+    })
+}
+
+pub fn usage_chunk(id: &str, model: &str, prompt_tokens: u64, completion_tokens: u64) -> Value {
+    json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": crate::admin::keys::now_secs(),
+        "model": model,
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens
+        }
     })
 }
 

@@ -132,8 +132,47 @@ const AdminAPI = (() => {
     return call('POST', '/admin/docs/run', { id });
   }
 
+  function bodyFromCurl(curl) {
+    const hit = /-d\s+'([\s\S]*)'\s*$/.exec(curl || '');
+    return hit ? hit[1] : '';
+  }
+
+  async function runLive(sample, key) {
+    const path = sample.path || '';
+    const headers = {};
+    if (path.indexOf('/v1/messages') === 0) {
+      headers['x-api-key'] = key;
+      headers['anthropic-version'] = '2023-06-01';
+    } else {
+      headers['Authorization'] = 'Bearer ' + key;
+    }
+    const body = bodyFromCurl(sample.curl);
+    if (body) headers['Content-Type'] = 'application/json';
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    const started = performance.now();
+    let res;
+    try {
+      res = await fetch(path, {
+        method: sample.method || 'GET',
+        headers,
+        body: body || undefined,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      const e = new Error(err && err.name === 'AbortError' ? 'Timed out after 30s' : 'Cannot reach the bridge');
+      e.code = 'network';
+      throw e;
+    }
+    const text = await res.text();
+    clearTimeout(timer);
+    return { status: res.status, ms: Math.round(performance.now() - started), body: text };
+  }
+
   return {
-    token, setToken, call, listDocs, runDoc,
+    token, setToken, call, listDocs, runDoc, runLive,
     listKeys, createKey, deleteKey, setStatus, topup, resetCounters,
     state, listLogs, clearLogs, listAccounts, addCookie, removeAccount,
     sendOtp, verifyOtp, oauthLink, oauthCode,

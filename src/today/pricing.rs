@@ -21,7 +21,11 @@ impl Client {
         if let Ok(value) = self.get(account, "/v1/pricing/status", &[]).await {
             let data = unwrap_data(&value);
             let status = data.get("status").unwrap_or(data);
-            plan = status.get("plan").and_then(Value::as_str).unwrap_or("").to_string();
+            plan = status
+                .get("plan")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             selected = status
                 .get("modelOptions")
                 .and_then(|block| block.get("selectedOptionId"))
@@ -45,7 +49,10 @@ impl Client {
                         }
                         options.push(Option {
                             id: option_key(id),
-                            disabled: item.get("disabled").and_then(Value::as_bool).unwrap_or(false),
+                            disabled: item
+                                .get("disabled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         });
                     }
                 }
@@ -79,7 +86,9 @@ impl Client {
     }
 
     pub async fn selection(&self, account: &Account) -> AppResult<String> {
-        let value = self.get(account, "/v1/model-services/selection", &[]).await?;
+        let value = self
+            .get(account, "/v1/model-services/selection", &[])
+            .await?;
         let data = unwrap_data(&value);
         Ok(data
             .get("selection")
@@ -148,8 +157,14 @@ mod tests {
 
     #[test]
     fn an_option_key_drops_every_known_prefix() {
-        assert_eq!(option_key("today-deepseek-v4.1-flash"), "deepseek-v4.1-flash");
-        assert_eq!(option_key("model.deepseek-v4.1-flash"), "deepseek-v4.1-flash");
+        assert_eq!(
+            option_key("today-deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            option_key("model.deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
         assert_eq!(option_key("mode.balanced"), "balanced");
         assert_eq!(option_key("  Glm-5.3 "), "glm-5.3");
     }

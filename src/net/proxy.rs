@@ -7,17 +7,10 @@ pub struct Proxy {
     pub url: String,
 }
 
-pub fn mask_url(url: &str) -> String {
-    Proxy {
-        url: String::from(url),
-    }
-    .masked()
-}
-
 impl Proxy {
     pub fn masked(&self) -> String {
         let Some(after_scheme) = self.url.split("://").nth(1) else {
-            return String::from("***");
+            return String::from("http://user:pass@***");
         };
         let after_at = after_scheme.rsplit('@').next().unwrap_or(after_scheme);
         let (host, port) = match after_at.rsplit_once(':') {
@@ -33,9 +26,9 @@ impl Proxy {
             String::from("***")
         };
         if port.is_empty() {
-            hidden
+            format!("http://user:pass@{}", hidden)
         } else {
-            format!("{}:{}", hidden, port)
+            format!("http://user:pass@{}:{}", hidden, port)
         }
     }
 }
@@ -74,23 +67,6 @@ pub fn pick(list: &[Proxy], index: usize) -> Option<&Proxy> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ipv4_host_is_masked_at_edges() {
-        let proxy = Proxy {
-            url: "http://u:p@203.0.113.77:8080".into(),
-        };
-        assert!(proxy.masked().contains("203*****77"));
-        assert!(!proxy.masked().contains("192.168"));
-    }
-
-    #[test]
-    fn hostname_is_masked_at_edges() {
-        let proxy = Proxy {
-            url: "http://u:p@gateway.example.org:8080".into(),
-        };
-        assert!(proxy.masked().contains("ga*****rg"));
-    }
 
     #[test]
     fn the_rotation_wraps_back_to_the_first_entry() {

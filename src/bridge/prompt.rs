@@ -47,9 +47,11 @@ pub fn extract_text(content: &Value) -> String {
     }
 }
 
-
 pub fn compose(system: Option<&str>, messages: &[Message]) -> String {
-    if messages.len() == 1 && messages[0].role == "user" && system.map(|item| item.trim().is_empty()).unwrap_or(true) {
+    if messages.len() == 1
+        && messages[0].role == "user"
+        && system.map(|item| item.trim().is_empty()).unwrap_or(true)
+    {
         return messages[0].text.clone();
     }
     let mut parts: Vec<String> = Vec::new();

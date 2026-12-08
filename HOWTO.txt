@@ -88,7 +88,11 @@ PANEL
       keys        create, revoke, top up, reset counters, delete
       accounts    add a session by pasted cookie, run the email code flow,
                   open the Google login link, remove an account
+      chat        talk to the bridge from the browser, pick a model, attach a
+                  text file, watch the answer stream in
+      docs        every route with a curl sample, a copy button and a live run
       logs        the last calls with key, route, model, status, tokens,
+                  filter the history by 24h, 3d, 7d, 30d, all or a date pair,
                   latency, ip and user agent, filter box and a clear button
       settings    the runtime snapshot and the endpoint list
 
@@ -130,6 +134,33 @@ DOCS
    UPSTREAM.md      login, token, chat turn, polling and the failure map
    SECURITY.md      what is protected, what is not, and how to deploy it
    FEATURES.md      what is done, what is next, what is blocked
+
+GOOGLE LOGIN WITHOUT A COOKIE
+
+   ./run.sh login --oauth
+   open the printed link in a browser, finish the consent screen, then copy the
+   callback link, which starts with today-connector, and run
+   ./run.sh login-code "today-connector://auth/callback?code=..."
+
+   The bridge trades that code for an access token and a refresh token, stores
+   one oauth line in data.txt, and refreshes it before it expires. The panel
+   does the same without a terminal.
+
+GOOGLE LOGIN TROUBLESHOOTING
+
+   The consent screen ends on a today-connector link that no browser can open,
+   so the page shows an error. That is expected. The callback link is still in
+   the address bar of that page, so copy it from there and paste it into the
+   panel field. Every link in the panel has a copy button, and the login link
+   can be sent to another device, since the consent can run anywhere.
+
+TRACE
+
+   ./run.sh trace "hello"
+
+   Sends one real turn and prints what the chat returned on every poll, so a
+   turn that never completes can be diagnosed without guessing. The output is
+   a sentence per poll, never the raw body.
 
 PROXY
 
@@ -178,3 +209,57 @@ NOTES
    The upstream answers a finished message, not a token stream. The bridge polls
    the conversation and turns the growing text into server sent events, so the
    first byte arrives after the first poll cycle.
+
+CLOUDFLARE TUNNEL
+
+   A quick tunnel exposes the bridge on a public https link without an account.
+
+      ./run.sh tunnel
+
+   The binary picks the cloudflared build for the current system (Windows,
+   Linux or macOS, x86 or arm), downloads it once into bin/ and starts it
+   against the port from config.json. Nothing is hardcoded. The first run needs
+   internet access, later runs reuse bin/cloudflared.
+
+   The printed link is ready for clients and ends with /v1, for example
+
+      https://soft-moon-light.trycloudflare.com/v1
+
+   The same link shows up in the admin panel as long as the tunnel is running
+   for the configured port. When the tunnel is down the panel shows nothing.
+
+   Stop it with
+
+      ./run.sh kill tunnel
+
+   The state lives in database/tunnel.json and the cloudflared output in
+   database/tunnel.log. A tunnel started for a different port, or a process
+   that already died, is treated as inactive and is not shown.
+
+   On Windows use run.bat with the same words
+
+      run.bat build
+      run.bat run
+      run.bat tunnel
+      run.bat status
+      run.bat kill tunnel
+
+TUNNEL STATUS
+
+   Ask any time whether a tunnel is live
+
+      ./run.sh status
+
+   Three answers are possible. A tunnel is live for the configured port and the
+   link is printed. A tunnel is live for a different port, with both ports shown
+   so the mismatch is clear. No tunnel is live.
+
+   Detection does not trust the state file alone. If database/tunnel.json is
+   missing or points at a process that is gone, the binary looks for a running
+   cloudflared whose target matches the port from config.json, reads the link
+   again from database/tunnel.log and writes the state back. A tunnel that is
+   still running therefore stays visible after a crash or a manual cleanup.
+
+   ./run.sh tunnel never opens a second tunnel. When one is already live for the
+   port it prints that link and stops there.
+

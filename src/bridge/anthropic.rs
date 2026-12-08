@@ -35,7 +35,12 @@ pub fn parse(body: &Value) -> AppResult<MessagesRequest> {
             media = found;
         }
         turns.push(Message {
-            role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
+            role: if role == "assistant" {
+                "assistant"
+            } else {
+                "user"
+            }
+            .to_string(),
             text,
         });
     }
@@ -56,7 +61,10 @@ pub fn parse(body: &Value) -> AppResult<MessagesRequest> {
         .unwrap_or("today-auto")
         .to_string();
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let max_tokens = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096);
+    let max_tokens = body
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(4096);
     Ok(MessagesRequest {
         model,
         prompt,
@@ -100,7 +108,7 @@ fn content_blocks(text: &str, reasoning: &str) -> Value {
     Value::Array(blocks)
 }
 
-pub fn message_start(id: &str, model: &str, max_tokens: u64) -> Value {
+pub fn message_start(id: &str, model: &str, max_tokens: u64, input_tokens: u64) -> Value {
     json!({
         "type": "message_start",
         "message": {
@@ -112,7 +120,7 @@ pub fn message_start(id: &str, model: &str, max_tokens: u64) -> Value {
             "stop_reason": Value::Null,
             "stop_sequence": Value::Null,
             "usage": {
-                "input_tokens": 0,
+                "input_tokens": input_tokens,
                 "output_tokens": 0,
                 "max_tokens": max_tokens
             }
@@ -140,11 +148,11 @@ pub fn content_block_stop() -> Value {
     json!({ "type": "content_block_stop", "index": 0 })
 }
 
-pub fn message_delta() -> Value {
+pub fn message_delta(output_tokens: u64) -> Value {
     json!({
         "type": "message_delta",
         "delta": { "stop_reason": "end_turn", "stop_sequence": Value::Null },
-        "usage": { "output_tokens": 0 }
+        "usage": { "output_tokens": output_tokens }
     })
 }
 
@@ -199,6 +207,7 @@ mod tests {
     fn the_stream_events_carry_their_own_type() {
         assert_eq!(content_block_delta("a")["type"], "content_block_delta");
         assert_eq!(content_block_start()["content_block"]["type"], "text");
-        assert_eq!(message_delta()["delta"]["stop_reason"], "end_turn");
+        assert_eq!(message_delta(5)["delta"]["stop_reason"], "end_turn");
+        assert_eq!(message_delta(5)["usage"]["output_tokens"], 5);
     }
 }

@@ -1,5 +1,4 @@
-
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::{HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -56,7 +55,10 @@ impl CanonicalMessage {
                             text = found.to_string();
                             break;
                         }
-                        if let Some(found) = part.pointer(&format!("/{}/text", key)).and_then(Value::as_str) {
+                        if let Some(found) = part
+                            .pointer(&format!("/{}/text", key))
+                            .and_then(Value::as_str)
+                        {
                             text = found.to_string();
                             break;
                         }
@@ -86,11 +88,18 @@ impl CanonicalMessage {
             id: string_at(value, "id"),
             role: string_at(value, "role"),
             state: string_at(value, "state"),
-            is_final: value.get("isFinal").and_then(Value::as_bool).unwrap_or(false),
+            is_final: value
+                .get("isFinal")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             client_message_id: string_at(value, "clientMessageId"),
             origin_client_message_id: pick(
                 value,
-                &["originClientMessageId", "clientMessageId", "replyToClientMessageId"],
+                &[
+                    "originClientMessageId",
+                    "clientMessageId",
+                    "replyToClientMessageId",
+                ],
             ),
             reply_to: pick(value, &["replyTo", "replyToMessageId", "parentMessageId"]),
             created_at: stamp(value),
@@ -112,22 +121,44 @@ impl CanonicalMessage {
             return true;
         }
         let state = self.state.to_lowercase();
-        state.contains("complete") || state.contains("interrupt") || state.contains("fail") || state == "done"
+        state.contains("complete")
+            || state.contains("interrupt")
+            || state.contains("fail")
+            || state == "done"
     }
 }
 
 fn string_at(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn stamp(value: &Value) -> i64 {
-    for key in ["createdAt", "created_at", "updatedAt", "updated_at", "timestamp", "sentAt"] {
+    for key in [
+        "createdAt",
+        "created_at",
+        "updatedAt",
+        "updated_at",
+        "timestamp",
+        "sentAt",
+    ] {
         if let Some(number) = value.get(key).and_then(Value::as_i64) {
-            return if number > 100_000_000_000 { number / 1000 } else { number };
+            return if number > 100_000_000_000 {
+                number / 1000
+            } else {
+                number
+            };
         }
         if let Some(text) = value.get(key).and_then(Value::as_str) {
             if let Ok(parsed) = text.parse::<i64>() {
-                return if parsed > 100_000_000_000 { parsed / 1000 } else { parsed };
+                return if parsed > 100_000_000_000 {
+                    parsed / 1000
+                } else {
+                    parsed
+                };
             }
             if let Some(parsed) = civil_seconds(text) {
                 return parsed;
@@ -182,7 +213,10 @@ fn pick(value: &Value, keys: &[&str]) -> String {
                 return text.to_string();
             }
         }
-        if let Some(text) = value.pointer(&format!("/meta/{}", key)).and_then(Value::as_str) {
+        if let Some(text) = value
+            .pointer(&format!("/meta/{}", key))
+            .and_then(Value::as_str)
+        {
             if !text.is_empty() {
                 return text.to_string();
             }
@@ -224,7 +258,9 @@ impl Client {
             .get(url)
             .send()
             .await
-            .map_err(|err| AppError::http(format!("the attachment could not be downloaded: {}", err)))?;
+            .map_err(|err| {
+                AppError::http(format!("the attachment could not be downloaded: {}", err))
+            })?;
         if !response.status().is_success() {
             return Err(AppError::upstream(format!(
                 "the attachment download answered {}",
@@ -242,15 +278,25 @@ impl Client {
         let bytes = match (&media.data, &media.url) {
             (Some(bytes), _) => bytes.clone(),
             (None, Some(url)) => self.pull(account, url).await?,
-            _ => return Err(AppError::upstream(String::from("the attachment carries no bytes"))),
+            _ => {
+                return Err(AppError::upstream(String::from(
+                    "the attachment carries no bytes",
+                )))
+            }
         };
         if bytes.is_empty() {
             return Err(AppError::upstream(String::from("the attachment is empty")));
         }
         if bytes.len() > media::MAX_UPLOAD {
-            return Err(AppError::denied(String::from("the attachment is larger than 20 MB")));
+            return Err(AppError::denied(String::from(
+                "the attachment is larger than 20 MB",
+            )));
         }
-        let mime = if media.mime.is_empty() { guess_mime(&media.name) } else { media.mime.clone() };
+        let mime = if media.mime.is_empty() {
+            guess_mime(&media.name)
+        } else {
+            media.mime.clone()
+        };
         let mut refreshed = false;
         loop {
             let token = self.token(account).await?;
@@ -267,7 +313,9 @@ impl Client {
             let part = reqwest::multipart::Part::bytes(bytes.clone())
                 .file_name(media.name.clone())
                 .mime_str(&mime)
-                .map_err(|err| AppError::http(format!("the attachment could not be prepared: {}", err)))?;
+                .map_err(|err| {
+                    AppError::http(format!("the attachment could not be prepared: {}", err))
+                })?;
             let url = format!("{}/v1/files", config::api_origin());
             let response = self
                 .http_for(account)
@@ -285,19 +333,29 @@ impl Client {
                 continue;
             }
             if status >= 400 {
-                return Err(AppError::upstream(format!("the upload api refused the file with status {}", status)));
+                return Err(AppError::upstream(format!(
+                    "the upload api refused the file with status {}",
+                    status
+                )));
             }
             let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
             let data = unwrap_data(&value);
             let file = data.get("file").cloned().unwrap_or_else(|| data.clone());
             if file.get("fileRef").is_none() {
-                return Err(AppError::upstream(String::from("the upload api returned no file reference")));
+                return Err(AppError::upstream(String::from(
+                    "the upload api returned no file reference",
+                )));
             }
             return Ok(file);
         }
     }
 
-    pub async fn send(&self, account: &Account, text: &str, conversation_id: Option<&str>) -> AppResult<Turn> {
+    pub async fn send(
+        &self,
+        account: &Account,
+        text: &str,
+        conversation_id: Option<&str>,
+    ) -> AppResult<Turn> {
         self.send_with(account, text, conversation_id, &[]).await
     }
 
@@ -351,7 +409,11 @@ impl Client {
         let data = unwrap_data(&value);
         let real_id = pick(data, &["conversationId", "conversation_id", "threadId"]);
         let mut turn = Turn {
-            conversation_id: if real_id.is_empty() { conversation } else { real_id },
+            conversation_id: if real_id.is_empty() {
+                conversation
+            } else {
+                real_id
+            },
             client_message_id: client_message_id.clone(),
             thread_id: string_at(data, "threadId"),
             user_message_id: string_at(data, "messageId"),
@@ -374,7 +436,12 @@ impl Client {
         Ok(turn)
     }
 
-    pub async fn history(&self, account: &Account, conversation_id: &str, limit: usize) -> AppResult<Vec<CanonicalMessage>> {
+    pub async fn history(
+        &self,
+        account: &Account,
+        conversation_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<CanonicalMessage>> {
         let value = self
             .get(
                 account,
@@ -402,7 +469,6 @@ impl Client {
         }
         Ok(out)
     }
-
 }
 
 #[allow(dead_code)]
@@ -412,7 +478,9 @@ pub fn pick_reply(items: &[CanonicalMessage], turn: &Turn) -> Option<CanonicalMe
         if item.role != "assistant" {
             continue;
         }
-        if !item.origin_client_message_id.is_empty() && item.origin_client_message_id == turn.client_message_id {
+        if !item.origin_client_message_id.is_empty()
+            && item.origin_client_message_id == turn.client_message_id
+        {
             return Some(item.clone());
         }
         if !item.client_message_id.is_empty() && item.client_message_id == turn.client_message_id {
@@ -423,7 +491,10 @@ pub fn pick_reply(items: &[CanonicalMessage], turn: &Turn) -> Option<CanonicalMe
         {
             return Some(item.clone());
         }
-        if item.origin_client_message_id.is_empty() && item.reply_to.is_empty() && !item.text().is_empty() {
+        if item.origin_client_message_id.is_empty()
+            && item.reply_to.is_empty()
+            && !item.text().is_empty()
+        {
             fallback = Some(item.clone());
         }
     }
@@ -508,7 +579,9 @@ fn choose(
         let candidate = (rank, item.created_at, position, item.clone());
         let better = match best.as_ref() {
             None => true,
-            Some(current) => (candidate.0, candidate.1, candidate.2) > (current.0, current.1, current.2),
+            Some(current) => {
+                (candidate.0, candidate.1, candidate.2) > (current.0, current.1, current.2)
+            }
         };
         if better {
             best = Some(candidate);
@@ -516,7 +589,6 @@ fn choose(
     }
     best.map(|item| item.3)
 }
-
 
 pub fn answers(items: &[CanonicalMessage], turn: &Turn) -> Vec<CanonicalMessage> {
     if items.is_empty() {
@@ -564,14 +636,21 @@ pub fn answers(items: &[CanonicalMessage], turn: &Turn) -> Vec<CanonicalMessage>
 }
 
 pub fn is_echo(text: &str, prompt: &str) -> bool {
-    let left: String = text.split_whitespace().collect::<Vec<&str>>().join(" ").to_lowercase();
-    let right: String = prompt.split_whitespace().collect::<Vec<&str>>().join(" ").to_lowercase();
+    let left: String = text
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join(" ")
+        .to_lowercase();
+    let right: String = prompt
+        .split_whitespace()
+        .collect::<Vec<&str>>()
+        .join(" ")
+        .to_lowercase();
     if left.is_empty() || right.is_empty() {
         return false;
     }
     left == right || (left.len() * 4 >= right.len() * 3 && right.contains(&left))
 }
-
 
 pub fn common_prefix(left: &str, right: &str) -> usize {
     let mut count = 0;
@@ -741,10 +820,22 @@ mod tests {
 
     #[test]
     fn a_message_that_repeats_the_prompt_counts_as_an_echo() {
-        assert!(is_echo("ceritakan singkat tentang prabowo", "Ceritakan singkat tentang prabowo."));
-        assert!(is_echo("ceritakan singkat tentang prabowo", "ceritakan singkat tentang prabowo tahun 1980"));
-        assert!(!is_echo("ceritakan singkat", "ceritakan singkat tentang prabowo tahun 1980"));
-        assert!(!is_echo("Prabowo pada 1980 masuk Akabri", "ceritakan singkat tentang prabowo tahun 1980"));
+        assert!(is_echo(
+            "ceritakan singkat tentang prabowo",
+            "Ceritakan singkat tentang prabowo."
+        ));
+        assert!(is_echo(
+            "ceritakan singkat tentang prabowo",
+            "ceritakan singkat tentang prabowo tahun 1980"
+        ));
+        assert!(!is_echo(
+            "ceritakan singkat",
+            "ceritakan singkat tentang prabowo tahun 1980"
+        ));
+        assert!(!is_echo(
+            "Prabowo pada 1980 masuk Akabri",
+            "ceritakan singkat tentang prabowo tahun 1980"
+        ));
     }
 
     #[test]

@@ -14,16 +14,6 @@ fn port() -> u16 {
         .unwrap_or(crate::config::DEFAULT_PORT)
 }
 
-async fn first_active(state: &BridgeState) -> Option<String> {
-    state
-        .keys
-        .list()
-        .await
-        .iter()
-        .find(|key| key.status == "active")
-        .map(|key| key.secret.clone())
-}
-
 pub async fn models(state: Arc<BridgeState>) -> Response {
     Json(json!({ "models": state.model_list().await })).into_response()
 }
@@ -36,13 +26,14 @@ pub async fn send(state: Arc<BridgeState>, body: Value) -> Response {
         )
             .into_response();
     }
-    let Some(secret) = first_active(&state).await else {
+    if state.admin_key.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": { "message": "no active key yet, create one in Keys" } })),
+            Json(json!({ "error": { "message": "admin_key is empty in config.json, so the chat page has no identity" } })),
         )
             .into_response();
-    };
+    }
+    let secret = state.admin_key.clone();
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
         .build()
@@ -70,7 +61,9 @@ pub async fn send(state: Arc<BridgeState>, body: Value) -> Response {
         .unwrap_or("text/event-stream; charset=utf-8")
         .to_string();
     let stream = response.bytes_stream();
-    let mut builder = Response::builder().status(status).header(header::CONTENT_TYPE, kind);
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, kind);
     builder = builder.header("cache-control", "no-cache");
     builder
         .body(Body::from_stream(stream))

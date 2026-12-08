@@ -25,7 +25,7 @@
     const errEl = document.getElementById('lerr');
     const btn = document.getElementById('login-btn');
 
-    setTimeout(() => input.focus(), 60);
+    setTimeout(() => input.focus(), 80);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -66,6 +66,7 @@
     Store.set({
       keys: [],
       accounts: [],
+      info: {},
       loaded: false,
       loading: false,
       error: null,
@@ -95,14 +96,24 @@
 
   function mountShell() {
     lastView = '';
+    const brand =
+      '<div class="brand">' +
+        '<div class="brand-mark">' + UI.icon('bridge') + '</div>' +
+        '<div class="brand-text"><strong>Today AI</strong><span>Bridge admin</span></div>' +
+      '</div>';
+
     root.innerHTML =
       '<div class="shell">' +
-        '<aside class="rail">' +
-          '<div class="brand">' +
-            '<div class="brand-mark">' + UI.icon('bolt') + '</div>' +
-            '<div class="brand-text"><strong>Today</strong><span>Bridge admin</span></div>' +
-          '</div>' +
+        '<header class="mbar">' + brand +
+          '<button class="mbar-btn" id="nav-toggle" aria-label="Open menu"' +
+            ' aria-expanded="false" aria-controls="rail">' +
+            '<span class="mbar-glyph" aria-hidden="true"><i></i><i></i><i></i></span>' +
+          '</button>' +
+        '</header>' +
+        '<aside class="rail" id="rail" tabindex="-1">' +
+          brand +
           '<nav class="nav" aria-label="Sections">' +
+            '<span class="nav-pill" aria-hidden="true"></span>' +
             '<a class="nav-item" href="#keys" data-view="keys">' + UI.icon('list') + '<span>Keys</span></a>' +
             '<a class="nav-item" href="#accounts" data-view="accounts">' + UI.icon('user') + '<span>Accounts</span></a>' +
             '<a class="nav-item" href="#chat" data-view="chat">' + UI.icon('spark') + '<span>Chat</span></a>' +
@@ -111,22 +122,90 @@
             '<a class="nav-item" href="#settings" data-view="settings">' + UI.icon('sliders') + '<span>Settings</span></a>' +
           '</nav>' +
           '<div class="rail-quota">' +
-            '<div class="rq-head">Pool</div>' +
-            '<div class="rq-val" id="rq-val">-</div>' +
-            '<div class="track" id="rq-track"><div class="fill" id="rq-fill" style="width:0%"></div></div>' +
+            '<div class="rq-row"><span class="rq-head">Pool</span>' +
+              '<span class="rq-val" id="rq-val">-</span></div>' +
+            '<div class="track" id="rq-track"><div class="fill" id="rq-fill" style="--w:0%"></div></div>' +
           '</div>' +
           '<div class="rail-foot"><button class="btn btn-ghost btn-block" data-act="lock">' +
             UI.icon('lock') + 'Lock</button>' +
             '<div class="rail-build" id="rail-build"></div></div>' +
         '</aside>' +
+        '<div class="drawer-scrim" id="scrim"></div>' +
         '<main class="main" id="main"></main>' +
       '</div>';
+
+    const rail = document.getElementById('rail');
+    const toggle = document.getElementById('nav-toggle');
+    const scrim = document.getElementById('scrim');
+    let drawerOpen = false;
+
+    function setDrawer(open, restoreFocus) {
+      drawerOpen = open;
+      rail.classList.toggle('is-open', open);
+      scrim.classList.toggle('is-on', open);
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+      document.body.classList.toggle('is-drawer', open);
+      if (open) {
+        movePill();
+        setTimeout(() => {
+          if (drawerOpen) rail.focus({ preventScroll: true });
+        }, 180);
+      } else if (restoreFocus) {
+        toggle.focus({ preventScroll: true });
+      }
+    }
+
+    toggle.addEventListener('click', () => setDrawer(!drawerOpen, false));
+    scrim.addEventListener('click', () => setDrawer(false, true));
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawerOpen) {
+        e.stopPropagation();
+        setDrawer(false, true);
+      }
+    }, true);
+
+    window.addEventListener('resize', () => {
+      if (drawerOpen && window.innerWidth > 900) setDrawer(false, false);
+    });
+
+    let dragX = 0;
+    let dragFrom = 0;
+    let dragging = false;
+
+    rail.addEventListener('pointerdown', (e) => {
+      if (!drawerOpen || e.button !== 0) return;
+      dragging = true;
+      dragFrom = e.clientX;
+      dragX = 0;
+      rail.style.transition = 'none';
+    });
+
+    rail.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      dragX = Math.max(0, e.clientX - dragFrom);
+      rail.style.transform = 'translateX(' + dragX + 'px)';
+    });
+
+    function endDrag() {
+      if (!dragging) return;
+      dragging = false;
+      rail.style.transition = '';
+      rail.style.transform = '';
+      if (dragX > rail.offsetWidth * 0.32) setDrawer(false, false);
+      dragX = 0;
+    }
+
+    rail.addEventListener('pointerup', endDrag);
+    rail.addEventListener('pointercancel', endDrag);
 
     root.querySelector('.nav').addEventListener('click', (e) => {
       const link = e.target.closest('[data-view]');
       if (!link) return;
       e.preventDefault();
       Store.set({ view: link.dataset.view });
+      if (drawerOpen) setDrawer(false, false);
     });
 
     const main = document.getElementById('main');
@@ -144,7 +223,7 @@
       if (act === 'log-refresh') { loadLogs(); return; }
       if (act === 'log-clear') {
         AdminAPI.clearLogs()
-          .then(() => { UI.toast('Log cleared'); loadLogs(); })
+          .then(() => { UI.toast('Log cleared'); logSig = ''; loadLogs(); })
           .catch((err) => UI.toast(err.message, 'err'));
         return;
       }
@@ -176,6 +255,50 @@
         if (e.target.closest('[data-act="lock"]')) lock();
       });
     }
+
+    let pending = 0;
+    window.addEventListener('resize', () => {
+      if (pending) return;
+      pending = requestAnimationFrame(() => {
+        pending = 0;
+        movePill();
+        moveSeg();
+      });
+    });
+  }
+
+  function movePill() {
+    const nav = root.querySelector('.nav');
+    const pill = nav && nav.querySelector('.nav-pill');
+    if (!nav || !pill) return;
+    const active = nav.querySelector('.nav-item[aria-current="page"]');
+    if (!active) {
+      pill.classList.remove('on');
+      return;
+    }
+    const a = active.getBoundingClientRect();
+    const n = nav.getBoundingClientRect();
+    pill.style.width = a.width + 'px';
+    pill.style.height = a.height + 'px';
+    pill.style.transform = 'translate(' + (a.left - n.left) + 'px,' + (a.top - n.top) + 'px)';
+    pill.classList.add('on');
+  }
+
+  function moveSeg() {
+    document.querySelectorAll('.seg').forEach((seg) => {
+      const thumb = seg.querySelector('.seg-thumb');
+      if (!thumb) return;
+      const on = seg.querySelector('button[aria-pressed="true"]');
+      if (!on) {
+        thumb.classList.remove('on');
+        return;
+      }
+      const s = seg.getBoundingClientRect();
+      const b = on.getBoundingClientRect();
+      thumb.style.width = b.width + 'px';
+      thumb.style.transform = 'translateX(' + (b.left - s.left - 3) + 'px)';
+      thumb.classList.add('on');
+    });
   }
 
   function doRefresh(btn) {
@@ -194,6 +317,7 @@
       if (item.dataset.view === s.view) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     });
+    movePill();
     const val = document.getElementById('rq-val');
     const fill = document.getElementById('rq-fill');
     const stamp = document.getElementById('rail-build');
@@ -202,7 +326,7 @@
       const total = s.info.accounts || 0;
       const usable = s.info.usable || 0;
       val.textContent = usable + ' of ' + total + ' usable';
-      fill.style.width = (total ? (usable / total) * 100 : 0).toFixed(0) + '%';
+      fill.style.setProperty('--w', (total ? (usable / total) * 100 : 0).toFixed(0) + '%');
     }
   }
 
@@ -210,14 +334,21 @@
     const main = document.getElementById('main');
     if (!main) return;
     const s = Store.get();
+    main.dataset.view = s.view;
     syncRail();
+    if (s.view !== 'chat') {
+      const html = document.documentElement;
+      html.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+      html.style.scrollBehavior = '';
+    }
     if (s.view === 'chat') window.ChatPage.render(main);
     else if (s.view === 'docs') window.DocsPage.render(main);
     else if (s.view === 'logs') renderLogs(main);
     else if (s.view === 'settings') renderSettings(main);
     else if (s.view === 'accounts') renderAccounts(main);
     else renderKeys(main);
-    main.dataset.view = s.view;
+    syncRail();
   }
 
   function renderKeys(main) {
@@ -244,6 +375,7 @@
       '<section class="panel lg">' +
         '<div class="panel-head">' +
           '<div class="seg" role="group" aria-label="Filter keys">' +
+            '<span class="seg-thumb" aria-hidden="true"></span>' +
             '<button data-filter="all" aria-pressed="true">All</button>' +
             '<button data-filter="active" aria-pressed="false">Active</button>' +
             '<button data-filter="revoked" aria-pressed="false">Revoked</button>' +
@@ -269,6 +401,7 @@
     document.querySelectorAll('.seg button').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.filter === s.filter));
     });
+    moveSeg();
 
     const headSub = document.getElementById('head-sub');
 
@@ -307,15 +440,16 @@
       if (k.status === 'active') active += 1;
     });
 
+    UI.countUp(document.getElementById('st-tokens'), tokens, UI.fmt);
+    UI.countUp(document.getElementById('st-req'), requests, UI.fmt);
+    UI.countUp(document.getElementById('st-active'), active, String);
+
     const set = (id, value) => {
       const node = document.getElementById(id);
       if (node) node.textContent = value;
     };
-    set('st-tokens', UI.fmt(tokens));
     set('st-tokens-sub', s.keys.length + ' keys tracked');
-    set('st-req', UI.fmt(requests));
     set('st-req-sub', requests && s.keys.length ? UI.fmt(Math.round(requests / s.keys.length)) + ' avg' : 'no traffic yet');
-    set('st-active', String(active));
     set('st-active-sub', (s.keys.length - active) + ' revoked');
     set('st-plan', s.info.plan || '-');
 
@@ -340,7 +474,7 @@
   function createModal() {
     const content =
       UI.field('f-name', 'Name', '', { placeholder: 'laptop' }) +
-      '<div class="srow" style="padding-left:0;padding-right:0">' +
+      '<div class="field-pair">' +
         UI.field('f-tokens', 'Token quota', '', { placeholder: 'unlimited' }) +
         UI.field('f-requests', 'Request quota', '', { placeholder: 'unlimited' }) +
       '</div>' +
@@ -392,7 +526,7 @@
       sub: 'Copy ' + name + ' now. The panel only keeps the masked form.',
       content:
         '<div class="secret" id="sec">' + UI.esc(secret) + '</div>' +
-        '<p class="sub" style="margin-top:12px">Use it as the bearer token for the OpenAI route or the x-api-key header for the Anthropic route.</p>',
+        '<p class="sub" style="margin-top:14px">Use it as the bearer token for the OpenAI route or the x-api-key header for the Anthropic route.</p>',
       footer:
         '<button class="btn" data-copy>' + UI.icon('copy') + 'Copy</button>' +
         '<button class="btn btn-primary" data-close>Done</button>',
@@ -494,7 +628,7 @@
           '<button class="btn" data-act="otp-start">' + UI.icon('mail') + 'Email code</button>' +
         '</div>' +
       '</header>' +
-      '<section class="panel lg" style="margin-bottom:18px">' +
+      '<section class="panel lg" style="margin-bottom:20px">' +
         '<div class="panel-head"><span class="ph-title">Loaded sessions</span></div>' +
         '<div id="account-list"><div class="srow"><div class="d">loading</div></div></div>' +
       '</section>' +
@@ -524,8 +658,9 @@
           '<div><div class="k">' + UI.esc(a.label) + '</div>' +
             '<div class="d">user ' + UI.esc(a.uid || 'unknown') +
               (a.proxy ? ' - with proxy' : ' - direct') + '</div></div>' +
-          '<div class="v">' + (a.cooling ? 'cooling down' : 'ready') +
-            '<button class="ibtn" style="margin-left:10px" data-act="account-remove" data-index="' +
+          '<div class="v"><span class="state' + (a.cooling ? ' cool' : '') + '">' +
+            (a.cooling ? 'cooling down' : 'ready') + '</span>' +
+            '<button class="ibtn" data-act="account-remove" data-index="' +
               a.index + '" aria-label="Remove account">' + UI.icon('trash') + '</button></div>' +
         '</div>'
       )
@@ -558,7 +693,7 @@
       sub: 'The code arrives from today.ai. Send it first, then paste the code.',
       content:
         UI.field('f-email', 'Email', '', { type: 'email', placeholder: 'name@gmail.com' }) +
-        '<div style="margin-top:12px" id="otp-slot"></div>',
+        '<div style="margin-top:14px" id="otp-slot"></div>',
       footer:
         '<button class="btn" data-close>Close</button>' +
         '<button class="btn" data-send>Send code</button>' +
@@ -655,13 +790,13 @@
           content:
             '<div class="field"><label>Login link</label>' +
             '<div class="secret" id="f-link" style="word-break:break-all">' + UI.esc(out.link) + '</div>' +
-            '<div class="row" style="margin-top:8px;gap:8px">' +
+            '<div class="btn-row">' +
             '<button class="btn" data-copy-link>Copy login link</button>' +
             '<button class="btn" data-copy-send>Send to device</button></div></div>' +
-            '<div class="field"><label for="f-back">Code or callback link</label>' +
+            '<div class="field" style="margin-top:14px"><label for="f-back">Code or callback link</label>' +
             '<input class="input" id="f-back" spellcheck="false" placeholder="today-connector://auth/callback?code=...">' +
-            '<button class="btn" data-paste style="margin-top:8px">Paste from clipboard</button></div>' +
-            '<div class="field"><div class="d">On a phone the Today app catches the callback, so the page never shows a code. Use the email code login there, or copy the address bar from a device without the app. This window closes by itself as soon as a new account appears.</div></div>',
+            '<button class="btn" data-paste style="margin-top:9px">Paste from clipboard</button></div>' +
+            '<div class="field" style="margin-top:14px"><div class="d">On a phone the Today app catches the callback, so the page never shows a code. Use the email code login there, or copy the address bar from a device without the app. This window closes by itself as soon as a new account appears.</div></div>',
           footer:
             '<button class="btn" data-close>Close</button>' +
             '<button class="btn" data-open>Open link</button>' +
@@ -741,6 +876,7 @@
 
   let logTimer = null;
   let logWindow = { range: '', from: 0, to: 0 };
+  let logSig = '';
 
   function stamp(seconds) {
     const d = new Date(seconds * 1000);
@@ -749,6 +885,7 @@
   }
 
   function renderLogs(main) {
+    logSig = '';
     main.innerHTML =
       '<header class="topbar">' +
         '<div><h1>Request log</h1><p class="sub" id="log-sub">Reading the last calls</p></div>' +
@@ -766,7 +903,7 @@
           '</label>' +
         '</div>' +
         '<div class="log-range" id="log-range">' +
-          '<button class="chip" data-range="">All</button>' +
+          '<button class="chip on" data-range="">All</button>' +
           '<button class="chip" data-range="24h">24h</button>' +
           '<button class="chip" data-range="3d">3d</button>' +
           '<button class="chip" data-range="7d">7d</button>' +
@@ -788,6 +925,7 @@
         document.querySelectorAll('[data-range]').forEach((other) => other.classList.remove('on'));
         chip.classList.add('on');
         logWindow = { range: chip.getAttribute('data-range'), from: 0, to: 0 };
+        logSig = '';
         loadLogs();
       });
     });
@@ -802,6 +940,7 @@
           to: to ? Math.floor(new Date(to).getTime() / 1000) : 0,
         };
         document.querySelectorAll('[data-range]').forEach((other) => other.classList.remove('on'));
+        logSig = '';
         loadLogs();
       });
     }
@@ -809,7 +948,7 @@
     let timer = null;
     input.addEventListener('input', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => loadLogs(), 220);
+      timer = setTimeout(() => { logSig = ''; loadLogs(); }, 220);
     });
     loadLogs();
     clearInterval(logTimer);
@@ -829,6 +968,10 @@
         const sub = document.getElementById('log-sub');
         const held = out.total || 0;
         if (sub) sub.textContent = items.length + ' of ' + held + ' calls';
+        const sig = items.map((e) => e.at + e.route + e.status + e.key).join('|');
+        if (sig === logSig) return;
+        const first = logSig === '';
+        logSig = sig;
         if (!items.length) {
           const filtered = q.trim().length > 0;
           box.innerHTML = '<div class="empty"><div class="empty-ico">' + UI.icon('clock') +
@@ -837,10 +980,14 @@
             '</p></div>';
           return;
         }
-        box.innerHTML = items.map((e) => {
+        box.classList.toggle('stagger', first);
+        box.classList.remove('logs-in');
+        void box.offsetWidth;
+        box.classList.add('logs-in');
+        box.innerHTML = items.map((e, i) => {
           const cls = e.status === 200 ? 'ok' : e.status >= 500 ? 'bad' : 'warn';
           const who = e.mode === 'stream' ? e.status + ' sse' : String(e.status);
-          return '<div class="logrow">' +
+          return '<div class="logrow" style="--i:' + Math.min(i, 14) + '">' +
             '<span class="lt">' + stamp(e.at) + '</span>' +
             '<span class="lk">' + UI.esc(e.key) + '</span>' +
             '<span class="lr">' + UI.esc(e.route) + '</span>' +
@@ -869,9 +1016,26 @@
       ['GET', '/admin/state', 'runtime snapshot'],
     ];
 
+    const langOptions = I18N.LANGS;
+
     main.innerHTML =
       '<header class="topbar"><div><h1>Settings</h1><p class="sub">Session and runtime</p></div></header>' +
-      '<section class="panel lg" style="margin-bottom:18px">' +
+      '<section class="panel lg" style="margin-bottom:20px">' +
+        '<div class="panel-head"><span class="ph-title">General</span></div>' +
+        '<div class="srow"><div><div class="k">Appearance</div>' +
+          '<div class="d">Select the display theme of the application.</div></div>' +
+          '<div class="v ctl"><div class="seg" id="pref-theme" role="group" aria-label="Appearance">' +
+            '<span class="seg-thumb" aria-hidden="true"></span>' +
+            '<button type="button" data-theme-set="light" aria-pressed="' +
+              String(Prefs.theme === 'light') + '">Light</button>' +
+            '<button type="button" data-theme-set="dark" aria-pressed="' +
+              String(Prefs.theme === 'dark') + '">Dark</button>' +
+          '</div></div></div>' +
+        '<div class="srow"><div><div class="k">Language</div>' +
+          '<div class="d">Interface language. Applies right away.</div></div>' +
+          '<div class="v ctl">' + UI.sel('pref-lang', langOptions, Prefs.locale, 'lang-sel') + '</div></div>' +
+      '</section>' +
+      '<section class="panel lg" style="margin-bottom:20px">' +
         '<div class="panel-head"><span class="ph-title">Session</span></div>' +
         '<div class="srow"><div><div class="k">Admin key</div>' +
           '<div class="d">Kept in sessionStorage for this tab only</div></div>' +
@@ -879,6 +1043,12 @@
         '<div class="srow"><div><div class="k">Origin</div>' +
           '<div class="d">Requests stay on the same origin</div></div>' +
           '<div class="v">' + UI.esc(location.origin) + '</div></div>' +
+        (s.info && s.info.tunnel
+          ? '<div class="srow"><div><div class="k">Public link</div>' +
+            '<div class="d">A cloudflare tunnel is live for port ' + UI.esc(String(s.info.tunnel.port)) + '</div></div>' +
+            '<div class="v ctl"><div class="link-copy"><span class="link-text">' + UI.esc(s.info.tunnel.link) + '</span>' +
+            '<button class="btn btn-sm" id="copy-link" type="button">Copy</button></div></div></div>'
+          : '') +
         '<div class="srow"><div><div class="k">Accounts</div>' +
           '<div class="d">Sessions currently in the pool</div></div>' +
           '<div class="v">' + (s.info.accounts || 0) + '</div></div>' +
@@ -894,10 +1064,68 @@
             '<span class="p">' + UI.esc(e[1]) + '</span>' +
             '<span class="d">' + UI.esc(e[2]) + '</span></div>';
         }).join('') +
+      '</section>' +
+      '<section class="panel lg" style="margin-top:20px">' +
+        '<div class="panel-head"><span class="ph-title">About</span></div>' +
+        '<div class="srow"><div><div class="k">Today AI</div>' +
+          '<div class="d">Bridge admin console</div></div>' +
+          '<div class="v">' +
+            (s.info && s.info.build ? 'build ' + UI.esc(s.info.build) + ' · v' + UI.esc(s.info.version) : '-') +
+          '</div></div>' +
+        '<div class="srow"><div><div class="k">Official website</div></div>' +
+          '<div class="v"><a class="btn btn-sm site-link" href="https://today.ai" target="_blank" ' +
+            'rel="noopener noreferrer">today.ai' + UI.icon('external', 'ico-sm') + '</a></div></div>' +
       '</section>';
+
+    const copyLink = document.getElementById('copy-link');
+    if (copyLink) {
+      copyLink.addEventListener('click', () => {
+        const text = (s.info && s.info.tunnel && s.info.tunnel.link) || '';
+        const done = () => {
+          copyLink.textContent = 'Copied';
+          setTimeout(() => { copyLink.textContent = 'Copy'; }, 1400);
+        };
+        const fallback = () => {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          try { document.execCommand('copy'); done(); } catch (err) { copyLink.textContent = text; }
+          document.body.removeChild(area);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(fallback);
+        } else {
+          fallback();
+        }
+      });
+    }
+
+    const themeSeg = document.getElementById('pref-theme');
+    themeSeg.addEventListener('click', (e) => {
+      const hit = e.target.closest('[data-theme-set]');
+      if (!hit) return;
+      Prefs.setTheme(hit.dataset.themeSet);
+      themeSeg.querySelectorAll('[data-theme-set]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.themeSet === Prefs.theme));
+      });
+      moveSeg();
+    });
+    moveSeg();
+
+    const langSel = document.getElementById('pref-lang');
+    langSel.addEventListener('change', () => {
+      Prefs.setLocale(langSel.value);
+      I18N.apply();
+      moveSeg();
+    });
   }
 
   function boot() {
+    I18N.set(Prefs.locale);
+    I18N.start();
     bindStore();
     if (!AdminAPI.token()) {
       renderLogin('');

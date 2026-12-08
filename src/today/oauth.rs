@@ -28,7 +28,10 @@ pub fn authorize_url(verifier: &str) -> String {
         format!("code_challenge={}", hash::challenge(verifier)),
         String::from("idp_hint=google"),
         String::from("prompt=login"),
-        format!("resource={}", urlencoding::encode(&crate::config::token_audience())),
+        format!(
+            "resource={}",
+            urlencoding::encode(&crate::config::token_audience())
+        ),
     ];
     format!(
         "{}/api/auth/oauth2/authorize?{}",
@@ -100,7 +103,12 @@ async fn post_form(body: Vec<(String, String)>) -> AppResult<Value> {
         .form(&body)
         .send()
         .await
-        .map_err(|err| AppError::http(format!("the token endpoint refused the connection: {}", err)))?;
+        .map_err(|err| {
+            AppError::http(format!(
+                "the token endpoint refused the connection: {}",
+                err
+            ))
+        })?;
     let status = response.status().as_u16();
     let text = response.text().await.unwrap_or_default();
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
@@ -116,14 +124,18 @@ async fn post_form(body: Vec<(String, String)>) -> AppResult<Value> {
 
 pub async fn exchange(code: &str, verifier: &str) -> AppResult<Tokens> {
     let value = post_form(vec![
-        (String::from("grant_type"), String::from("authorization_code")),
+        (
+            String::from("grant_type"),
+            String::from("authorization_code"),
+        ),
         (String::from("code"), code.to_string()),
         (String::from("client_id"), String::from(CLIENT_ID)),
         (String::from("redirect_uri"), String::from(REDIRECT_URI)),
         (String::from("code_verifier"), verifier.to_string()),
     ])
     .await?;
-    read_tokens(&value).ok_or_else(|| AppError::auth(String::from("the token answer carried no access token")))
+    read_tokens(&value)
+        .ok_or_else(|| AppError::auth(String::from("the token answer carried no access token")))
 }
 
 pub async fn refresh(refresh_token: &str) -> AppResult<Tokens> {
@@ -133,7 +145,8 @@ pub async fn refresh(refresh_token: &str) -> AppResult<Tokens> {
         (String::from("client_id"), String::from(CLIENT_ID)),
     ])
     .await?;
-    read_tokens(&value).ok_or_else(|| AppError::auth(String::from("the refresh answer carried no access token")))
+    read_tokens(&value)
+        .ok_or_else(|| AppError::auth(String::from("the refresh answer carried no access token")))
 }
 
 pub fn encode(tokens: &Tokens) -> String {
@@ -148,7 +161,10 @@ pub fn decode(line: &str) -> Option<Tokens> {
     let mut parts = rest.split('|');
     let access = parts.next()?.to_string();
     let refresh = parts.next().unwrap_or("").to_string();
-    let expires_at = parts.next().and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    let expires_at = parts
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
     if access.is_empty() {
         return None;
     }
@@ -195,7 +211,10 @@ mod tests {
             Some("abc123")
         );
         assert_eq!(code_from("abc123").as_deref(), Some("abc123"));
-        assert_eq!(code_from("today-connector://auth/callback?error=access_denied"), None);
+        assert_eq!(
+            code_from("today-connector://auth/callback?error=access_denied"),
+            None
+        );
         assert_eq!(code_from("   "), None);
     }
 

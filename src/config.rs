@@ -8,7 +8,7 @@ pub const WEB_ORIGIN: &str = "https://today.ai";
 pub const API_ORIGIN: &str = "https://today.ai/api/cloud";
 pub const TOKEN_AUDIENCE: &str = "https://api.today.ai";
 pub const APP_VERSION: &str = "1.29.1";
-pub const APP_BUILD: u64 = 3416;
+pub const APP_BUILD: u64 = 3428;
 pub const CLIENT_PLATFORM: &str = "android";
 pub const CLIENT_TIMEZONE: &str = "Asia/Shanghai";
 pub const DEFAULT_PORT: u16 = 8787;
@@ -104,8 +104,9 @@ impl Config {
     }
 
     pub fn from_path(path: &Path) -> AppResult<Config> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|err| AppError::io(format!("{} could not be read: {}", path.display(), err)))?;
+        let text = std::fs::read_to_string(path).map_err(|err| {
+            AppError::io(format!("{} could not be read: {}", path.display(), err))
+        })?;
         let raw: Raw = serde_json::from_str(&text)
             .map_err(|err| AppError::json(format!("{} is not valid: {}", path.display(), err)))?;
         let mut config = Config::default();

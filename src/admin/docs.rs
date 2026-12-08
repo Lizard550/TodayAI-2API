@@ -25,7 +25,11 @@ fn find(id: &str) -> Option<Value> {
 pub async fn run(state: Arc<BridgeState>, body: Value) -> Response {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let Some(sample) = find(id) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "unknown sample" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unknown sample" })),
+        )
+            .into_response();
     };
     let admin = sample.get("auth").and_then(Value::as_str) == Some("admin");
     let key = if admin {
@@ -47,8 +51,14 @@ async fn first_active(state: &BridgeState) -> Option<String> {
 }
 
 async fn execute(sample: &Value, key: &str) -> (u16, String) {
-    let method = sample.get("method").and_then(Value::as_str).unwrap_or("POST");
-    let path = sample.get("path").and_then(Value::as_str).unwrap_or("/v1/models");
+    let method = sample
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("POST");
+    let path = sample
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("/v1/models");
     let port = crate::config::Config::load()
         .map(|cfg| cfg.bridge.port)
         .unwrap_or(crate::config::DEFAULT_PORT);
@@ -59,7 +69,10 @@ async fn execute(sample: &Value, key: &str) -> (u16, String) {
     if sample.get("id").and_then(Value::as_str) == Some("admin_logs") {
         target.push_str("?range=24h&limit=5");
     }
-    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build() {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+    {
         Ok(client) => client,
         Err(err) => return (0, err.to_string()),
     };
@@ -80,7 +93,9 @@ async fn execute(sample: &Value, key: &str) -> (u16, String) {
         request = request.header("authorization", format!("Bearer {}", key));
     }
     if let Some(body) = sample.get("body").and_then(Value::as_str) {
-        request = request.header("content-type", "application/json").body(body.to_string());
+        request = request
+            .header("content-type", "application/json")
+            .body(body.to_string());
     }
     match request.send().await {
         Ok(response) => {
