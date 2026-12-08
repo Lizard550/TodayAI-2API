@@ -35,15 +35,26 @@ pub fn from_data(mime: &str, payload: &str) -> Option<Media> {
         .next()
         .unwrap_or("")
         .to_string();
-    let mime = if mime.is_empty() { detected } else { mime.to_string() };
+    let mime = if mime.is_empty() {
+        detected
+    } else {
+        mime.to_string()
+    };
     if mime.is_empty() {
         return None;
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body.trim()).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .ok()?;
     if bytes.is_empty() || bytes.len() > MAX_UPLOAD {
         return None;
     }
-    Some(Media { name: name_for(&mime), mime, data: Some(bytes), url: None })
+    Some(Media {
+        name: name_for(&mime),
+        mime,
+        data: Some(bytes),
+        url: None,
+    })
 }
 
 fn from_url(url: &str) -> Option<Media> {
@@ -54,7 +65,12 @@ fn from_url(url: &str) -> Option<Media> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return None;
     }
-    Some(Media { name: String::from("upload.bin"), mime: String::new(), data: None, url: Some(url.to_string()) })
+    Some(Media {
+        name: String::from("upload.bin"),
+        mime: String::new(),
+        data: None,
+        url: Some(url.to_string()),
+    })
 }
 
 fn block_media(block: &Value) -> Option<Media> {
@@ -69,8 +85,14 @@ fn block_media(block: &Value) -> Option<Media> {
             from_url(url)
         }
         "image" | "document" | "file" => {
-            let source = block.get("source").or_else(|| block.get("file")).unwrap_or(block);
-            let mime = source.get("media_type").and_then(Value::as_str).unwrap_or("");
+            let source = block
+                .get("source")
+                .or_else(|| block.get("file"))
+                .unwrap_or(block);
+            let mime = source
+                .get("media_type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let kind = source.get("type").and_then(Value::as_str).unwrap_or("");
             if kind == "url" || kind == "image" {
                 if let Some(url) = source.get("url").and_then(Value::as_str) {
@@ -117,7 +139,8 @@ pub fn collect(content: &Value) -> Vec<Media> {
                 known.name == item.name
                     && known.mime == item.mime
                     && known.url == item.url
-                    && known.data.as_ref().map(|bytes| bytes.len()) == item.data.as_ref().map(|bytes| bytes.len())
+                    && known.data.as_ref().map(|bytes| bytes.len())
+                        == item.data.as_ref().map(|bytes| bytes.len())
             });
             if !duplicate {
                 out.push(item);

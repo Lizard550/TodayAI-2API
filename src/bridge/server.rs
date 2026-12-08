@@ -1,5 +1,5 @@
-use std::convert::Infallible;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use crate::admin::logs::{Entry, Logs};
 use crate::bridge::anthropic;
 use crate::bridge::media::Media;
 use crate::bridge::openai;
-use crate::support::log::clean_text;
+use crate::support::log::{clean_text, lg, lr, ly};
 use crate::today::chat::{answers, common_prefix, is_echo, pick_latest};
 use crate::today::client::Account;
 use crate::today::Client;
@@ -126,7 +126,10 @@ impl BridgeState {
             }
         }
         if out.is_empty() {
-            out = crate::support::consts::MODELS.iter().map(|id| id.to_string()).collect();
+            out = crate::support::consts::MODELS
+                .iter()
+                .map(|id| id.to_string())
+                .collect();
         }
         let mut cache = self.models.lock().unwrap();
         cache.0 = out.clone();
@@ -136,29 +139,51 @@ impl BridgeState {
 
     pub fn gate(&self, uid: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut table = self.gates.lock().unwrap();
-        table.entry(uid.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+        table
+            .entry(uid.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
-    pub async fn pick_account(&self, secret: &str, skip: &[String]) -> Option<Arc<Account>> {
+    fn next_slot(&self, secret: &str, total: usize) -> usize {
+        if total == 0 {
+            return 0;
+        }
+        if self.settings.round_robin_accounts {
+            let block = self.settings.sticky_chats_per_account.max(1) as usize;
+            let turn = self.cursor.fetch_add(1, Ordering::Relaxed);
+            return (turn / block) % total;
+        }
+        let mut table = self.sticky.lock().unwrap();
+        let slot = table.entry(secret.to_string()).or_insert((0, 0));
+        let limit = self.settings.sticky_chats_per_account;
+        if limit > 0 && slot.1 >= limit {
+            slot.0 = (slot.0 + 1) % total;
+            slot.1 = 0;
+        }
+        slot.1 += 1;
+        slot.0 as usize % total
+    }
+
+    pub async fn slot_for(&self, secret: &str) -> usize {
+        let total = self.pool.read().await.len();
+        self.next_slot(secret, total)
+    }
+
+    pub async fn pick_account_at(
+        &self,
+        secret: &str,
+        skip: &[String],
+        seed: Option<usize>,
+    ) -> Option<Arc<Account>> {
         let pool = self.pool.read().await;
         let total = pool.len();
         if total == 0 {
             return None;
         }
-        let start = if self.settings.round_robin_accounts {
-            self.cursor.fetch_add(1, Ordering::Relaxed) % total
-        } else {
-            let mut table = self.sticky.lock().unwrap();
-            let slot = table.entry(secret.to_string()).or_insert((0, 0));
-            let limit = self.settings.sticky_chats_per_account;
-            if limit > 0 && slot.1 >= limit {
-                slot.0 = (slot.0 + 1) % total;
-                slot.1 = 0;
-            }
-            if skip.is_empty() {
-                slot.1 += 1;
-            }
-            slot.0 % total
+        let start = match seed {
+            Some(value) => value % total,
+            None => self.next_slot(secret, total),
         };
         for offset in 0..total {
             let account = &pool[(start + offset) % total];
@@ -284,7 +309,11 @@ fn code_for(message: &str) -> u16 {
 
 fn failure(message: &str) -> Response {
     if let Some(text) = message.strip_prefix(DENIED_TAG) {
-        return refusal_kind(StatusCode::BAD_REQUEST, "invalid_request_error", text.trim());
+        return refusal_kind(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            text.trim(),
+        );
     }
     refusal_kind(
         StatusCode::BAD_GATEWAY,
@@ -321,8 +350,14 @@ fn start_turn(
         let mut account: Option<Arc<Account>> = None;
         let mut held: Option<tokio::sync::OwnedMutexGuard<()>> = None;
         let mut last = String::from("no account was available for this turn");
-        for _ in 0..3 {
-            let Some(candidate) = state.pick_account(&secret, &skip).await else {
+        let total = state.pool.read().await.len().max(1) as u32;
+        let mut budget = 3u32.min(total);
+        let mut attempts = 0u32;
+        let mut out_of_quota = 0u32;
+        let seed = state.slot_for(&secret).await;
+        while attempts < budget {
+            attempts += 1;
+            let Some(candidate) = state.pick_account_at(&secret, &skip, Some(seed)).await else {
                 break;
             };
             let name = candidate.masked();
@@ -339,11 +374,24 @@ fn start_turn(
                 Err(err) => {
                     drop(hold);
                     if err.is_denied() {
-                        let _ = tx.send(TurnEvent::Failed(DENIED_TAG.to_string() + &err.to_string())).await;
+                        let _ = tx
+                            .send(TurnEvent::Failed(DENIED_TAG.to_string() + &err.to_string()))
+                            .await;
                         return;
                     }
                     last = err.to_string();
-                    candidate.cool_down(45);
+                    if err.is_quota() {
+                        ly(&format!(
+                            "The turn moved past account {} because its app quota is used up",
+                            name
+                        ));
+                        out_of_quota += 1;
+                        if total > budget {
+                            budget = total;
+                        }
+                    } else {
+                        candidate.cool_down(45);
+                    }
                     skip.push(name);
                 }
             }
@@ -351,6 +399,8 @@ fn start_turn(
         let Some(account) = account else {
             let message = if skip.is_empty() {
                 String::from("the account is cooling down, try again in a moment")
+            } else if out_of_quota >= total {
+                String::from("every account in the pool is out of app quota right now, add another account or wait for the reset")
             } else {
                 last
             };
@@ -370,7 +420,11 @@ fn start_turn(
                 }
             }
         }
-        let turn = match state.client.send_with(&account, &prompt, None, &uploads).await {
+        let turn = match state
+            .client
+            .send_with(&account, &prompt, None, &uploads)
+            .await
+        {
             Ok(turn) => turn,
             Err(err) => {
                 account.cool_down(30);
@@ -391,7 +445,10 @@ fn start_turn(
                 }
                 last = text;
                 if seed.is_complete() {
-                    let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                    let _ = state
+                        .keys
+                        .spend(&secret, prompt_cost + estimate_tokens(&last))
+                        .await;
                     let _ = tx.send(TurnEvent::Done(last)).await;
                     return;
                 }
@@ -459,8 +516,14 @@ fn start_turn(
                         if changed {
                             quiet = Instant::now();
                         }
-                        if closed && !last.is_empty() && quiet.elapsed() >= Duration::from_millis(2000) {
-                            let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                        if closed
+                            && !last.is_empty()
+                            && quiet.elapsed() >= Duration::from_millis(2000)
+                        {
+                            let _ = state
+                                .keys
+                                .spend(&secret, prompt_cost + estimate_tokens(&last))
+                                .await;
                             let _ = tx.send(TurnEvent::Done(last)).await;
                             return;
                         }
@@ -476,7 +539,11 @@ fn start_turn(
             }
             if Instant::now() >= deadline {
                 if last.is_empty() {
-                    if let Ok(items) = state.client.history(&account, &turn.conversation_id, 24).await {
+                    if let Ok(items) = state
+                        .client
+                        .history(&account, &turn.conversation_id, 24)
+                        .await
+                    {
                         if let Some(message) = pick_latest(&items, &turn, &seen) {
                             let text = message.text();
                             if !text.is_empty() && !is_echo(&text, &prompt) {
@@ -492,7 +559,10 @@ fn start_turn(
                         )))
                         .await;
                 } else {
-                    let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
+                    let _ = state
+                        .keys
+                        .spend(&secret, prompt_cost + estimate_tokens(&last))
+                        .await;
                     let _ = tx.send(TurnEvent::Done(last)).await;
                 }
                 return;
@@ -535,7 +605,10 @@ async fn peer_ip(
 }
 
 fn client_ip(headers: &HeaderMap) -> String {
-    if let Some(value) = headers.get("x-forwarded-for").and_then(|item| item.to_str().ok()) {
+    if let Some(value) = headers
+        .get("x-forwarded-for")
+        .and_then(|item| item.to_str().ok())
+    {
         if let Some(first) = value.split(',').next() {
             let first = first.trim();
             if !first.is_empty() {
@@ -579,6 +652,28 @@ fn note(
     account: &Arc<Mutex<String>>,
 ) {
     let name = account.lock().unwrap().clone();
+    let label = if name.is_empty() {
+        String::from("none")
+    } else {
+        name.clone()
+    };
+    let elapsed = started.elapsed().as_millis() as u64;
+    if status >= 500 {
+        lr(&format!(
+            "The turn failed with status {} on account {}",
+            status, label
+        ));
+    } else if status >= 400 {
+        lr(&format!(
+            "The turn was refused with status {} before an account was used",
+            status
+        ));
+    } else {
+        lg(&format!(
+            "The turn was served by account {} with model {} in {} ms",
+            label, model, elapsed
+        ));
+    }
     state.logs.record(Entry {
         id: short_id(),
         at: crate::admin::keys::now_secs(),
@@ -591,7 +686,11 @@ fn note(
         ip: client_ip(headers),
         ua: user_agent(headers),
         mode: mode.to_string(),
-        account: if name.is_empty() { String::from("none") } else { name },
+        account: if name.is_empty() {
+            String::from("none")
+        } else {
+            name
+        },
     });
 }
 
@@ -609,7 +708,18 @@ async fn chat_completions(
     let request = match openai::parse(&body) {
         Ok(request) => request,
         Err(err) => {
-            note(&state, key, "/v1/chat/completions", "unknown", 400, 0, started, &headers, "error", &Arc::new(Mutex::new(String::new())));
+            note(
+                &state,
+                key,
+                "/v1/chat/completions",
+                "unknown",
+                400,
+                0,
+                started,
+                &headers,
+                "error",
+                &Arc::new(Mutex::new(String::new())),
+            );
             return refusal(StatusCode::BAD_REQUEST, &err.to_string());
         }
     };
@@ -656,7 +766,18 @@ async fn chat_completions(
                 .into_response()
             }
             Err(err) => {
-                note(&state, key, "/v1/chat/completions", &model, code_for(&err), 0, started, &headers, mode, &label);
+                note(
+                    &state,
+                    key,
+                    "/v1/chat/completions",
+                    &model,
+                    code_for(&err),
+                    0,
+                    started,
+                    &headers,
+                    mode,
+                    &label,
+                );
                 failure(&err.to_string())
             }
         };
@@ -666,17 +787,40 @@ async fn chat_completions(
     let stream_model = model.clone();
     let stream_label = label.clone();
     let stream_headers = headers.clone();
+    let include_usage = request.include_usage;
     let stream = ReceiverStream::new(rx).flat_map(move |event| {
         let mut frames: Vec<Event> = Vec::new();
         match event {
             TurnEvent::Delta(text) => {
-                frames.push(Event::default().data(openai::chunk(&id, &stream_model, &text, None).to_string()));
+                frames.push(
+                    Event::default()
+                        .data(openai::chunk(&id, &stream_model, &text, None).to_string()),
+                );
             }
             TurnEvent::Reasoning(text) => {
-                frames.push(Event::default().data(openai::reasoning_chunk(&id, &stream_model, &text).to_string()));
+                frames.push(
+                    Event::default()
+                        .data(openai::reasoning_chunk(&id, &stream_model, &text).to_string()),
+                );
             }
             TurnEvent::Done(text) => {
-                frames.push(Event::default().data(openai::chunk(&id, &stream_model, "", Some("stop")).to_string()));
+                frames.push(
+                    Event::default()
+                        .data(openai::chunk(&id, &stream_model, "", Some("stop")).to_string()),
+                );
+                if include_usage {
+                    frames.push(
+                        Event::default().data(
+                            openai::usage_chunk(
+                                &id,
+                                &stream_model,
+                                prompt_tokens,
+                                estimate_tokens(&text),
+                            )
+                            .to_string(),
+                        ),
+                    );
+                }
                 frames.push(Event::default().data("[DONE]"));
                 note(
                     &stream_state,
@@ -698,7 +842,9 @@ async fn chat_completions(
                     None => clean_text(&err, "the turn failed"),
                 };
                 let code = if denied.is_some() { 400 } else { 502 };
-                frames.push(Event::default().data(json!({ "error": { "message": message } }).to_string()));
+                frames.push(
+                    Event::default().data(json!({ "error": { "message": message } }).to_string()),
+                );
                 frames.push(Event::default().data("[DONE]"));
                 note(
                     &stream_state,
@@ -750,7 +896,18 @@ async fn messages(
     let request = match anthropic::parse(&body) {
         Ok(request) => request,
         Err(err) => {
-            note(&state, key, "/v1/messages", "unknown", 400, 0, started, &headers, "error", &Arc::new(Mutex::new(String::new())));
+            note(
+                &state,
+                key,
+                "/v1/messages",
+                "unknown",
+                400,
+                0,
+                started,
+                &headers,
+                "error",
+                &Arc::new(Mutex::new(String::new())),
+            );
             return refusal(StatusCode::BAD_REQUEST, &err.to_string());
         }
     };
@@ -799,7 +956,18 @@ async fn messages(
                 .into_response()
             }
             Err(err) => {
-                note(&state, key, "/v1/messages", &model, code_for(&err), 0, started, &headers, mode, &label);
+                note(
+                    &state,
+                    key,
+                    "/v1/messages",
+                    &model,
+                    code_for(&err),
+                    0,
+                    started,
+                    &headers,
+                    mode,
+                    &label,
+                );
                 failure(&err.to_string())
             }
         };
@@ -818,7 +986,7 @@ async fn messages(
                     started_sse = true;
                     frames.push(anthropic_event(
                         "message_start",
-                        anthropic::message_start(&id, &stream_model, max_tokens),
+                        anthropic::message_start(&id, &stream_model, max_tokens, input_tokens),
                     ));
                     frames.push(anthropic_event(
                         "content_block_start",
@@ -831,8 +999,14 @@ async fn messages(
                 ));
             }
             TurnEvent::Done(text) => {
-                frames.push(anthropic_event("content_block_stop", anthropic::content_block_stop()));
-                frames.push(anthropic_event("message_delta", anthropic::message_delta()));
+                frames.push(anthropic_event(
+                    "content_block_stop",
+                    anthropic::content_block_stop(),
+                ));
+                frames.push(anthropic_event(
+                    "message_delta",
+                    anthropic::message_delta(estimate_tokens(&text)),
+                ));
                 frames.push(anthropic_event("message_stop", anthropic::message_stop()));
                 note(
                     &stream_state,

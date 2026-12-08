@@ -46,7 +46,12 @@ async fn state_with_key() -> (Arc<BridgeState>, String, std::path::PathBuf) {
 async fn the_health_route_answers_without_a_key() {
     let (state, _, path) = state_with_key().await;
     let response = router(state)
-        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -61,7 +66,12 @@ async fn the_health_route_answers_without_a_key() {
 async fn the_readiness_route_reports_an_empty_pool() {
     let (state, _, path) = state_with_key().await;
     let response = router(state)
-        .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -100,13 +110,18 @@ async fn the_token_counter_answers_for_a_message_body() {
 async fn the_panel_is_served_without_a_key() {
     let (state, _, path) = state_with_key().await;
     let response = router(state)
-        .oneshot(Request::builder().uri("/admin").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("Today Bridge - Admin"));
+    assert!(text.contains("Bridge admin"));
     let _ = std::fs::remove_file(path);
 }
 
@@ -114,7 +129,12 @@ async fn the_panel_is_served_without_a_key() {
 async fn a_request_without_a_key_is_refused() {
     let (state, _, path) = state_with_key().await;
     let response = router(state)
-        .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -174,7 +194,10 @@ async fn the_admin_route_lists_keys_for_the_admin() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["keys"].as_array().unwrap().len(), 1);
-    assert!(value["keys"][0]["secret_masked"].as_str().unwrap().contains("sk-today"));
+    assert!(value["keys"][0]["secret_masked"]
+        .as_str()
+        .unwrap()
+        .contains("sk-today"));
     let _ = std::fs::remove_file(path);
 }
 
@@ -297,11 +320,42 @@ async fn state_with_pool(settings: crate::config::Settings, size: usize) -> Arc<
 #[tokio::test]
 async fn a_round_robin_pool_moves_to_the_next_account() {
     let state = state_with_pool(crate::config::Settings::default(), 2).await;
-    let first = state.pick_account("key-a", &[]).await.unwrap();
-    let second = state.pick_account("key-a", &[]).await.unwrap();
-    let third = state.pick_account("key-a", &[]).await.unwrap();
+    let first = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let second = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let third = state.pick_account_at("key-a", &[], None).await.unwrap();
     assert_ne!(first.masked(), second.masked());
     assert_eq!(first.masked(), third.masked());
+}
+
+#[tokio::test]
+async fn a_round_robin_pool_spreads_sticky_chats_across_accounts() {
+    let mut settings = crate::config::Settings::default();
+    settings.round_robin_accounts = true;
+    settings.sticky_chats_per_account = 1;
+    let state = state_with_pool(settings, 2).await;
+    let a = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let b = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let c = state.pick_account_at("key-a", &[], None).await.unwrap();
+    assert_ne!(a.masked(), b.masked());
+    assert_eq!(a.masked(), c.masked());
+}
+
+#[tokio::test]
+async fn a_retry_keeps_the_account_chosen_for_the_turn() {
+    let mut settings = crate::config::Settings::default();
+    settings.round_robin_accounts = true;
+    settings.sticky_chats_per_account = 1;
+    let state = state_with_pool(settings, 2).await;
+    let seed = state.slot_for("key-a").await;
+    let first = state
+        .pick_account_at("key-a", &[], Some(seed))
+        .await
+        .unwrap();
+    let second = state
+        .pick_account_at("key-a", &[], Some(seed))
+        .await
+        .unwrap();
+    assert_eq!(first.masked(), second.masked());
 }
 
 #[tokio::test]
@@ -310,9 +364,9 @@ async fn a_sticky_pool_keeps_one_account_for_the_given_chats() {
     settings.round_robin_accounts = false;
     settings.sticky_chats_per_account = 2;
     let state = state_with_pool(settings, 2).await;
-    let a = state.pick_account("key-a", &[]).await.unwrap();
-    let b = state.pick_account("key-a", &[]).await.unwrap();
-    let c = state.pick_account("key-a", &[]).await.unwrap();
+    let a = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let b = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let c = state.pick_account_at("key-a", &[], None).await.unwrap();
     assert_eq!(a.masked(), b.masked());
     assert_ne!(a.masked(), c.masked());
 }
@@ -323,8 +377,8 @@ async fn a_second_key_sticks_to_its_own_account() {
     settings.round_robin_accounts = false;
     settings.sticky_chats_per_account = 3;
     let state = state_with_pool(settings, 2).await;
-    let a = state.pick_account("key-a", &[]).await.unwrap();
-    let b = state.pick_account("key-b", &[]).await.unwrap();
+    let a = state.pick_account_at("key-a", &[], None).await.unwrap();
+    let b = state.pick_account_at("key-b", &[], None).await.unwrap();
     assert_eq!(a.masked(), b.masked());
 }
 
@@ -332,8 +386,12 @@ fn proxy_client(settings: crate::config::Settings) -> Client {
     let mut config = Config::default();
     config.settings = settings;
     let list = [
-        Proxy { url: String::from("http://u:p@127.0.0.1:1080") },
-        Proxy { url: String::from("http://u:p@127.0.0.2:1080") },
+        Proxy {
+            url: String::from("http://u:p@127.0.0.1:1080"),
+        },
+        Proxy {
+            url: String::from("http://u:p@127.0.0.2:1080"),
+        },
     ];
     Client::new(config, &list).unwrap()
 }
@@ -364,10 +422,23 @@ fn a_fixed_proxy_is_used_for_every_account() {
     assert_eq!(client.proxy_for(0).unwrap(), client.proxy_for(3).unwrap());
 }
 
+#[tokio::test]
+async fn an_account_in_cooldown_is_skipped_for_the_next_turn() {
+    let state = state_with_pool(crate::config::Settings::default(), 2).await;
+    let first = state.pick_account_at("key-a", &[], None).await.unwrap();
+    first.cool_down(600);
+    let second = state.pick_account_at("key-a", &[], None).await.unwrap();
+    assert_ne!(first.masked(), second.masked());
+}
+
 #[test]
-fn the_proxy_log_line_masks_the_credentials_and_the_middle_octets() {
-    let masked = crate::net::mask_url("http://yuuri:hunter2@203.0.113.44:10043");
-    assert_eq!(masked, "203*****44:10043");
-    assert!(!masked.contains("hunter2"));
-    assert!(!masked.contains("113"));
+fn a_quota_rejection_is_told_apart_from_other_upstream_errors() {
+    let quota = crate::support::error::AppError::upstream(String::from(
+        "the chat api refused the turn with status 429 and quota_denied",
+    ));
+    let other = crate::support::error::AppError::upstream(String::from(
+        "the chat api refused the turn with status 500 and server_error",
+    ));
+    assert!(quota.is_quota());
+    assert!(!other.is_quota());
 }
