@@ -1,14 +1,22 @@
 const ChatPage = (() => {
   const state = { model: '', models: [], turns: [], files: [], busy: false, abort: null };
 
-  function bubble(role, text, meta) {
-    const tag = role === 'user' ? 'You' : 'Assistant';
+  function bubble(turn, index) {
+    const tag = turn.role === 'user' ? 'You' : 'Assistant';
+    const failed = turn.meta === 'failed';
+    const body = turn.streaming && !turn.content
+      ? '<span class="typing"><i></i><i></i><i></i></span>'
+      : (turn.streaming || turn.role === 'user' || !window.MD
+        ? UI.esc(turn.content)
+        : MD.render(turn.content));
+    const cls = turn.streaming && turn.content ? ' streaming' : '';
     return (
-      '<div class="msg msg-' + role + (meta === 'failed' ? ' msg-err' : '') + '">' +
+      '<div class="msg msg-' + turn.role + (failed ? ' msg-err' : '') +
+        (turn.fresh ? ' msg-new' : '') + '" data-i="' + index + '">' +
         '<div class="msg-top"><span class="msg-who">' + tag + '</span>' +
-        (meta ? '<span class="msg-meta">' + UI.esc(meta) + '</span>' : '') +
+        (turn.meta && !turn.streaming ? '<span class="msg-meta">' + UI.esc(turn.meta) + '</span>' : '') +
         '</div>' +
-        '<div class="msg-body">' + UI.esc(text) + '</div>' +
+        '<div class="msg-body' + cls + '">' + body + '</div>' +
       '</div>'
     );
   }
@@ -17,24 +25,30 @@ const ChatPage = (() => {
     return (
       '<header class="topbar"><div><h1>Chat</h1>' +
       '<p class="sub">Talk to the bridge the way your client does. Same accounts, same models, same limits.</p></div>' +
-      '<div class="row" style="gap:8px">' +
-        '<select class="input" id="ch-model" aria-label="Model"></select>' +
-        '<button class="btn" id="ch-clear">New chat</button>' +
+      '<div class="topbar-actions">' +
+        UI.sel('ch-model', [], state.model, 'chat-model') +
+        '<button class="btn" id="ch-clear">' + UI.icon('plus') + 'New chat</button>' +
       '</div></header>' +
       '<div class="chat-wrap">' +
         '<div class="chat-log" id="ch-log"><p class="sub chat-empty">No messages yet. Pick a model and say something.</p></div>' +
         '<div class="chat-dock">' +
           '<div class="chat-files" id="ch-files"></div>' +
           '<div class="chat-input">' +
-            '<button class="btn btn-icon" id="ch-attach" title="Attach a text file">' + UI.icon('paperclip') + '</button>' +
-            '<input type="file" id="ch-file" multiple hidden >' +
-            '<textarea class="input" id="ch-text" rows="1" placeholder="Message the bridge"></textarea>' +
-            '<button class="btn btn-primary btn-icon" id="ch-send" title="Send">' + UI.icon('send') + '</button>' +
+            '<button class="attach" id="ch-attach" type="button" title="Attach a file"' +
+              ' aria-label="Attach a file">' + UI.icon('paperclip', 'ico-lg') + '</button>' +
+            '<input type="file" id="ch-file" multiple hidden>' +
+            '<textarea id="ch-text" rows="1" placeholder="Message the bridge"></textarea>' +
+            '<button class="send" id="ch-send" type="button" title="Send" aria-label="Send">' +
+              UI.icon('send', 'ico-sm') + '</button>' +
           '</div>' +
           '<div class="chat-hint" id="ch-hint">Enter sends, Shift and Enter makes a new line.</div>' +
         '</div>' +
       '</div>'
     );
+  }
+
+  function nearBottom(log) {
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 90;
   }
 
   function paint() {
@@ -44,10 +58,11 @@ const ChatPage = (() => {
       log.innerHTML = '<p class="sub chat-empty">No messages yet. Pick a model and say something.</p>';
       return;
     }
-    log.innerHTML = state.turns
-      .map((turn) => bubble(turn.role, turn.content, turn.meta))
-      .join('');
-    log.scrollTop = log.scrollHeight;
+    const stick = nearBottom(log);
+    log.innerHTML = state.turns.map(bubble).join('');
+    if (window.MD) MD.arm(log);
+    state.turns.forEach((turn) => { turn.fresh = false; });
+    if (stick) log.scrollTop = log.scrollHeight;
   }
 
   function paintFiles() {
@@ -55,7 +70,8 @@ const ChatPage = (() => {
     if (!box) return;
     box.innerHTML = state.files
       .map((file, index) => '<span class="chip">' + UI.esc(file.name) +
-        ' <button class="chip-x" data-file="' + index + '">x</button></span>')
+        '<button class="chip-x" data-file="' + index + '" aria-label="Remove ' + UI.esc(file.name) + '">' +
+        UI.icon('x', 'ico-sm') + '</button></span>')
       .join('');
   }
 
@@ -66,6 +82,7 @@ const ChatPage = (() => {
       .map((id) => '<option value="' + UI.esc(id) + '">' + UI.esc(id) + '</option>')
       .join('');
     if (state.model) pick.value = state.model;
+    UI.syncSel(pick);
   }
 
   function parts(text) {
@@ -86,24 +103,36 @@ const ChatPage = (() => {
       .concat([{ role: 'user', content: parts(text) }]);
   }
 
+  function busyUI(on) {
+    const btn = document.getElementById('ch-send');
+    if (!btn) return;
+    btn.innerHTML = on ? UI.icon('stop', 'ico-sm') : UI.icon('send', 'ico-sm');
+    btn.title = on ? 'Stop' : 'Send';
+    btn.setAttribute('aria-label', on ? 'Stop' : 'Send');
+    btn.classList.toggle('is-stop', on);
+  }
+
   async function send() {
-    if (state.busy) return;
+    if (state.busy) {
+      if (state.abort) state.abort.abort();
+      return;
+    }
     const area = document.getElementById('ch-text');
     const text = area.value.trim();
     if (!text) return;
     area.value = '';
+    area.style.height = 'auto';
     const history = state.turns.map((turn) => ({ role: turn.role, content: turn.content }));
     const names = state.files.map((file) => file.name).join(', ');
     const shown = names ? text + '\n(' + names + ')' : text;
-    state.turns.push({ role: 'user', content: shown });
-    paint();
-    const seat = { role: 'assistant', content: '', meta: '' };
+    state.turns.push({ role: 'user', content: shown, meta: '', fresh: true });
+    const seat = { role: 'assistant', content: '', meta: '', streaming: true, fresh: true };
     state.turns.push(seat);
     paint();
     const log = document.getElementById('ch-log');
     const node = log.lastElementChild.querySelector('.msg-body');
-    const who = log.lastElementChild.querySelector('.msg-meta');
     state.busy = true;
+    busyUI(true);
     const started = Date.now();
     state.abort = new AbortController();
     try {
@@ -120,13 +149,14 @@ const ChatPage = (() => {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let stuck = true;
       while (true) {
         const step = await reader.read();
         if (step.done) break;
         buffer += decoder.decode(step.value, { stream: true });
-        const parts = buffer.split(String.fromCharCode(10));
-        buffer = parts.pop();
-        for (const line of parts) {
+        const chunks = buffer.split(String.fromCharCode(10));
+        buffer = chunks.pop();
+        for (const line of chunks) {
           const trim = line.trim();
           if (!trim.startsWith('data:')) continue;
           const chunk = trim.slice(5).trim();
@@ -137,14 +167,19 @@ const ChatPage = (() => {
             seat.content = (frame.error && frame.error.message) || String(frame.error);
             seat.meta = 'failed';
             node.textContent = seat.content;
+            node.classList.remove('streaming');
             node.parentNode.classList.add('msg-err');
             continue;
           }
           const delta = frame.choices && frame.choices[0] && frame.choices[0].delta;
           if (delta && delta.content) {
             seat.content += delta.content;
+            if (stuck) {
+              stuck = false;
+              node.classList.add('streaming');
+            }
             node.textContent = seat.content;
-            log.scrollTop = log.scrollHeight;
+            if (nearBottom(log)) log.scrollTop = log.scrollHeight;
           }
         }
       }
@@ -152,9 +187,11 @@ const ChatPage = (() => {
         seat.content = 'the model returned an empty answer';
       }
       seat.meta = seat.meta === 'failed' ? 'failed' : Math.round((Date.now() - started) / 100) / 10 + 's';
+      seat.streaming = false;
       state.files = [];
       paintFiles();
     } catch (err) {
+      seat.streaming = false;
       if (err.name !== 'AbortError') {
         let note = err.message || 'the request failed';
         try {
@@ -163,11 +200,14 @@ const ChatPage = (() => {
         } catch (_) {}
         seat.content = seat.content || note;
         seat.meta = 'failed';
+      } else {
+        seat.meta = 'stopped';
+        if (!seat.content) seat.content = 'Stopped.';
       }
     } finally {
       state.busy = false;
       state.abort = null;
-      if (who) who.textContent = seat.meta;
+      busyUI(false);
       paint();
     }
   }
@@ -193,6 +233,7 @@ const ChatPage = (() => {
     document.getElementById('ch-clear').addEventListener('click', () => {
       state.turns = [];
       paint();
+      area.focus();
     });
     document.getElementById('ch-attach').addEventListener('click', () => files.click());
     files.addEventListener('change', () => {
@@ -207,6 +248,25 @@ const ChatPage = (() => {
       if (!hit) return;
       state.files.splice(Number(hit.getAttribute('data-file')), 1);
       paintFiles();
+    });
+    area.addEventListener('paste', (event) => {
+      const items = (event.clipboardData && event.clipboardData.items) || [];
+      const picked = [];
+      for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const file = item.getAsFile();
+        if (file) picked.push(file);
+      }
+      if (!picked.length) return;
+      event.preventDefault();
+      picked.forEach((file) => {
+        const kind = String(file.type || 'image/png').split('/')[1] || 'png';
+        const name = file.name || 'pasted-' + Date.now() + '.' + kind;
+        readFile(new File([file], name, { type: file.type }), (item) => {
+          state.files.push(item);
+          paintFiles();
+        });
+      });
     });
     document.getElementById('ch-send').addEventListener('click', send);
     area.addEventListener('keydown', (event) => {
@@ -233,6 +293,7 @@ const ChatPage = (() => {
       modelList();
     }
     paint();
+    busyUI(state.busy);
   }
 
   return { render };
