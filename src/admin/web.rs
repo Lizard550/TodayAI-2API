@@ -8,6 +8,7 @@ pub const TOKENS_CSS: &str = include_str!("../../assets/web/css/tokens.css");
 pub const GLASS_CSS: &str = include_str!("../../assets/web/css/glass.css");
 pub const LAYOUT_CSS: &str = include_str!("../../assets/web/css/layout.css");
 pub const MOTION_CSS: &str = include_str!("../../assets/web/css/motion.css");
+pub const MD_JS: &str = include_str!("../../assets/web/js/md.js");
 pub const API_JS: &str = include_str!("../../assets/web/js/api.js");
 pub const STORE_JS: &str = include_str!("../../assets/web/js/store.js");
 pub const COMPONENTS_JS: &str = include_str!("../../assets/web/js/components.js");
@@ -24,6 +25,10 @@ pub fn router() -> Router {
         .route("/admin/assets/css/glass.css", get(css_glass))
         .route("/admin/assets/css/layout.css", get(css_layout))
         .route("/admin/assets/css/motion.css", get(css_motion))
+        .route("/admin/assets/js/i18n.js", get(js_i18n))
+        .route("/admin/assets/js/prefs.js", get(js_prefs))
+        .route("/admin/assets/js/mock.js", get(js_mock))
+        .route("/admin/assets/js/md.js", get(js_md))
         .route("/admin/assets/js/api.js", get(js_api))
         .route("/admin/assets/js/store.js", get(js_store))
         .route("/admin/assets/js/components.js", get(js_components))
@@ -62,6 +67,31 @@ async fn css_layout() -> Response {
 
 async fn css_motion() -> Response {
     text("text/css; charset=utf-8", MOTION_CSS)
+}
+
+async fn js_i18n() -> Response {
+    text(
+        "application/javascript; charset=utf-8",
+        include_str!("../../assets/web/js/i18n.js"),
+    )
+}
+
+async fn js_prefs() -> Response {
+    text(
+        "application/javascript; charset=utf-8",
+        include_str!("../../assets/web/js/prefs.js"),
+    )
+}
+
+async fn js_mock() -> Response {
+    text(
+        "application/javascript; charset=utf-8",
+        include_str!("../../assets/web/js/mock.js"),
+    )
+}
+
+async fn js_md() -> Response {
+    text("application/javascript; charset=utf-8", MD_JS)
 }
 
 async fn js_api() -> Response {
