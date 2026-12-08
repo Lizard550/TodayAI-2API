@@ -3,9 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08080a">
-  <title>Today Bridge - Admin</title>
+  <title>Today AI · Bridge admin</title>
+  <script>
+    try {
+      var saved = JSON.parse(localStorage.getItem('tb.prefs') || 'null');
+      var theme = saved && saved.theme;
+      if (!theme) theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', theme);
+    } catch (err) {}
+  </script>
   <link rel="stylesheet" href="/admin/assets/css/tokens.css">
   <link rel="stylesheet" href="/admin/assets/css/glass.css">
   <link rel="stylesheet" href="/admin/assets/css/layout.css">
@@ -15,6 +23,9 @@
   <div id="root"></div>
   <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
+  <script src="/admin/assets/js/i18n.js"></script>
+  <script src="/admin/assets/js/prefs.js"></script>
+  <script src="/admin/assets/js/md.js"></script>
   <script src="/admin/assets/js/api.js"></script>
   <script src="/admin/assets/js/store.js"></script>
   <script src="/admin/assets/js/components.js"></script>
