@@ -21,70 +21,47 @@
 </div>
 
 ---
-
 ## Panel Preview
+
+<details>
+<summary><b> Click to show panel preview (7 screenshots)</b></summary>
 
 <div align="center">
 
-<div id="slideshow" style="position:relative;max-width:900px;margin:0 auto;user-select:none;">
+### Keys
+<img src="image/image_2026-12-08_13-05-04.png" width="100%"/>
+<sub><b>Keys</b> &nbsp; API key list with token and request usage meters</sub>
 
-<div class="slide" style="display:block;text-align:center;">
-<img src="image/image_2026-12-08_13-05-04.png" width="100%" alt="Keys tab"/>
-<br/><sub><b>Keys</b> &nbsp; API key list with token and request usage meters</sub>
-</div>
+### New API Key
+<img src="image/image_2026-12-08_13-03-55.png" width="100%"/>
+<sub><b>New API Key</b> &nbsp; Name, token quota, request quota, RPM, and reset window</sub>
 
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-03-55.png" width="100%" alt="New API Key dialog"/>
-<br/><sub><b>New API Key</b> &nbsp; Name, token quota, request quota, RPM, and reset window</sub>
-</div>
+### Accounts
+<img src="image/image_2026-12-08_13-03-23.png" width="100%"/>
+<sub><b>Accounts</b> &nbsp; Session pool with Google login and email code flow</sub>
 
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-03-23.png" width="100%" alt="Accounts tab"/>
-<br/><sub><b>Accounts</b> &nbsp; Session pool with Google login and email code flow</sub>
-</div>
+### Chat
+<img src="image/image_2026-12-08_13-02-59.png" width="100%"/>
+<sub><b>Chat</b> &nbsp; Live test chat with model picker and streaming markdown render</sub>
 
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-02-59.png" width="100%" alt="Chat tab"/>
-<br/><sub><b>Chat</b> &nbsp; Live test chat with model picker and streaming markdown render</sub>
-</div>
+### Logs
+<img src="image/image_2026-12-08_13-01-02.png" width="100%"/>
+<sub><b>Logs</b> &nbsp; Request log with live trail, time range filter, and status badges</sub>
 
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-01-02.png" width="100%" alt="Logs tab"/>
-<br/><sub><b>Logs</b> &nbsp; Request log with live trail, time range filter, and status badges</sub>
-</div>
+### Docs
+<img src="image/image_2026-12-08_13-00-42.png" width="100%"/>
+<sub><b>Docs</b> &nbsp; Every route with a curl sample, copy button, and live run</sub>
 
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-00-42.png" width="100%" alt="Docs tab"/>
-<br/><sub><b>Docs</b> &nbsp; Every route with a curl sample, copy button, and live run</sub>
-</div>
-
-<div class="slide" style="display:none;text-align:center;">
-<img src="image/image_2026-12-08_13-00-24.png" width="100%" alt="Settings tab"/>
-<br/><sub><b>Settings</b> &nbsp; Theme, interface language, pool state, model list, and endpoint reference</sub>
-</div>
-
-<br/>
-
-<a onclick="moveSlide(-1)" style="cursor:pointer;display:inline-block;padding:8px 20px;margin:4px;background:#1f6feb;color:#fff;border-radius:6px;font-weight:bold;text-decoration:none;">&#8592; Prev</a>
-&nbsp;
-<span id="slide-counter" style="font-size:14px;">1 / 7</span>
-&nbsp;
-<a onclick="moveSlide(1)" style="cursor:pointer;display:inline-block;padding:8px 20px;margin:4px;background:#1f6feb;color:#fff;border-radius:6px;font-weight:bold;text-decoration:none;">Next &#8594;</a>
+### Settings
+<img src="image/image_2026-12-08_13-00-24.png" width="100%"/>
+<sub><b>Settings</b> &nbsp; Theme, interface language, pool state, model list, and endpoint reference</sub>
 
 </div>
 
-<script>
-var idx = 0;
-function moveSlide(n) {
-  var slides = document.getElementsByClassName('slide');
-  slides[idx].style.display = 'none';
-  idx = (idx + n + slides.length) % slides.length;
-  slides[idx].style.display = 'block';
-  document.getElementById('slide-counter').textContent = (idx + 1) + ' / ' + slides.length;
-}
-</script>
+</details>
 
-</div>
+---
+
 
 ---
 
