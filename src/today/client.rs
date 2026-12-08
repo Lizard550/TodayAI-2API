@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN,
+    USER_AGENT,
+};
 use reqwest::{Client as Http, Method, StatusCode};
 use serde_json::{json, Value};
 
@@ -33,7 +36,11 @@ impl Account {
         }
     }
 
-    pub fn from_tokens(tokens: crate::today::oauth::Tokens, device_id: String, proxy: Option<String>) -> Self {
+    pub fn from_tokens(
+        tokens: crate::today::oauth::Tokens,
+        device_id: String,
+        proxy: Option<String>,
+    ) -> Self {
         Account::from_tokens_with_uid(tokens, device_id, String::new(), proxy)
     }
 
@@ -112,7 +119,9 @@ impl Account {
     fn cached_token(&self) -> Option<String> {
         let guard = self.token.lock().unwrap();
         match guard.as_ref() {
-            Some((token, expires)) if Instant::now() + Duration::from_secs(60) < *expires => Some(token.clone()),
+            Some((token, expires)) if Instant::now() + Duration::from_secs(60) < *expires => {
+                Some(token.clone())
+            }
             _ => None,
         }
     }
@@ -150,7 +159,9 @@ impl Client {
 
     pub fn http_for(&self, account: &Account) -> &Http {
         let key = account.proxy.clone().unwrap_or_default();
-        self.http.get(&key).unwrap_or_else(|| self.http.get("").unwrap())
+        self.http
+            .get(&key)
+            .unwrap_or_else(|| self.http.get("").unwrap())
     }
 
     pub fn proxy_for(&self, index: usize) -> Option<String> {
@@ -279,9 +290,14 @@ impl Client {
                 );
                 continue;
             }
-            let parsed: Value = serde_json::from_str(&text)
-                .map_err(|err| AppError::json(format!("the token response was not valid json: {}", err)))?;
-            let token = parsed.get("token").and_then(Value::as_str).unwrap_or("").to_string();
+            let parsed: Value = serde_json::from_str(&text).map_err(|err| {
+                AppError::json(format!("the token response was not valid json: {}", err))
+            })?;
+            let token = parsed
+                .get("token")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if token.is_empty() {
                 last = String::from("the token response carried no token field");
                 continue;
@@ -293,7 +309,14 @@ impl Client {
         Err(AppError::auth(last))
     }
 
-    pub async fn api(&self, account: &Account, method: Method, path: &str, query: &[(&str, String)], body: Option<Value>) -> AppResult<(u16, Value)> {
+    pub async fn api(
+        &self,
+        account: &Account,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> AppResult<(u16, Value)> {
         let mut refreshed = false;
         loop {
             let token = self.token(account).await?;
@@ -301,7 +324,13 @@ impl Client {
             if !query.is_empty() {
                 let pairs: Vec<String> = query
                     .iter()
-                    .map(|(key, value)| format!("{}={}", urlencoding::encode(key), urlencoding::encode(value)))
+                    .map(|(key, value)| {
+                        format!(
+                            "{}={}",
+                            urlencoding::encode(key),
+                            urlencoding::encode(value)
+                        )
+                    })
                     .collect();
                 url = format!("{}?{}", url, pairs.join("&"));
             }
@@ -315,14 +344,16 @@ impl Client {
                     headers.insert("X-User-Id", value);
                 }
             }
-            let mut request = self.http_for(account).request(method.clone(), &url).headers(headers);
+            let mut request = self
+                .http_for(account)
+                .request(method.clone(), &url)
+                .headers(headers);
             if let Some(payload) = &body {
                 request = request.json(payload);
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|err| AppError::http(format!("the api call to {} failed: {}", path, err)))?;
+            let response = request.send().await.map_err(|err| {
+                AppError::http(format!("the api call to {} failed: {}", path, err))
+            })?;
             let status = response.status().as_u16();
             let text = response.text().await.unwrap_or_default();
             if status == 401 && !refreshed {
@@ -339,7 +370,12 @@ impl Client {
         }
     }
 
-    pub async fn get(&self, account: &Account, path: &str, query: &[(&str, String)]) -> AppResult<Value> {
+    pub async fn get(
+        &self,
+        account: &Account,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> AppResult<Value> {
         let (status, value) = self.api(account, Method::GET, path, query, None).await?;
         if status >= 400 {
             return Err(AppError::upstream(format!(
@@ -352,7 +388,12 @@ impl Client {
         Ok(value)
     }
 
-    pub async fn post(&self, account: &Account, path: &str, body: Value) -> AppResult<(u16, Value)> {
+    pub async fn post(
+        &self,
+        account: &Account,
+        path: &str,
+        body: Value,
+    ) -> AppResult<(u16, Value)> {
         self.api(account, Method::POST, path, &[], Some(body)).await
     }
 
@@ -366,8 +407,9 @@ fn build_http(proxy: Option<&str>) -> AppResult<Http> {
         .timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(20));
     if let Some(url) = proxy {
-        let configured = reqwest::Proxy::all(url)
-            .map_err(|err| AppError::config(format!("the proxy entry could not be used: {}", err)))?;
+        let configured = reqwest::Proxy::all(url).map_err(|err| {
+            AppError::config(format!("the proxy entry could not be used: {}", err))
+        })?;
         builder = builder.proxy(configured);
     }
     builder
@@ -455,7 +497,6 @@ pub fn stable_hash(bytes: &[u8]) -> u64 {
     }
     hash
 }
-
 
 #[cfg(test)]
 mod tests {

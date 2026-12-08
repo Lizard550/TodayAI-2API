@@ -97,7 +97,9 @@ pub async fn social_url(web: &str) -> AppResult<String> {
         .map_err(|err| AppError::json(format!("the social answer was not valid json: {}", err)))?;
     let link = value.get("url").and_then(Value::as_str).unwrap_or("");
     if link.is_empty() {
-        return Err(AppError::auth(String::from("the social answer carried no url")));
+        return Err(AppError::auth(String::from(
+            "the social answer carried no url",
+        )));
     }
     Ok(link.to_string())
 }
