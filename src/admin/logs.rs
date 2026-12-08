@@ -54,7 +54,11 @@ impl Logs {
         }
         if let Ok(line) = serde_json::to_string(&entry) {
             self.rotate();
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.path) {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
                 if writeln!(file, "{}", line).is_ok() {
                     let mut count = self.count.lock().unwrap();
                     *count += 1;

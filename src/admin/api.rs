@@ -367,7 +367,12 @@ async fn delete_account(
         )
             .into_response();
     };
-    match auth::rewrite_accounts(std::path::Path::new(crate::support::consts::DATA_FILE), &state.pool).await {
+    match auth::rewrite_accounts(
+        std::path::Path::new(crate::support::consts::DATA_FILE),
+        &state.pool,
+    )
+    .await
+    {
         Ok(()) => Json(json!({ "deleted": account.masked() })).into_response(),
         Err(err) => broke(&err.to_string()),
     }
@@ -419,7 +424,10 @@ async fn social_link(State(state): State<Arc<BridgeState>>, headers: HeaderMap) 
     }
     match auth::social_url(&crate::config::web_origin()).await {
         Ok(link) => Json(json!({ "link": link })).into_response(),
-        Err(err) => bad(&clean_text(&err.to_string(), "the link could not be created")),
+        Err(err) => bad(&clean_text(
+            &err.to_string(),
+            "the link could not be created",
+        )),
     }
 }
 
@@ -441,7 +449,11 @@ async fn oauth_code(
     if let Err(response) = guard(&state, &headers).await {
         return response;
     }
-    let raw = body.get("link").and_then(Value::as_str).unwrap_or("").trim();
+    let raw = body
+        .get("link")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let Some(code) = crate::today::oauth::code_from(raw) else {
         return bad("the callback link carries no authorization code");
     };
@@ -486,9 +498,12 @@ async fn store_tokens(
         let mut pool = state.pool.write().await;
         pool.push(ready);
     }
-    auth::rewrite_accounts(std::path::Path::new(crate::support::consts::DATA_FILE), &state.pool)
-        .await
-        .map_err(|err| err.to_string())?;
+    auth::rewrite_accounts(
+        std::path::Path::new(crate::support::consts::DATA_FILE),
+        &state.pool,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
     Ok(label)
 }
 
@@ -504,7 +519,8 @@ async fn list_logs(
     let (from, to) = window(&query);
     let needle = query.q.clone().unwrap_or_default();
     let items = state.logs.query(from, to, limit, &needle);
-    Json(json!({ "logs": items, "total": state.logs.total(), "from": from, "to": to })).into_response()
+    Json(json!({ "logs": items, "total": state.logs.total(), "from": from, "to": to }))
+        .into_response()
 }
 
 async fn clear_logs(State(state): State<Arc<BridgeState>>, headers: HeaderMap) -> Response {
@@ -549,6 +565,9 @@ async fn state_report(State(state): State<Arc<BridgeState>>, headers: HeaderMap)
     let keys = state.keys.list().await;
     let active = keys.iter().filter(|key| key.status == "active").count();
     let models = state.models_snapshot().await;
+    let cfg_port = crate::config::Config::load()
+        .map(|cfg| cfg.bridge.port)
+        .unwrap_or(0);
     Json(json!({
         "accounts": pool.len(),
         "usable": pool.iter().filter(|account| !account.is_cooling()).count(),
@@ -559,7 +578,10 @@ async fn state_report(State(state): State<Arc<BridgeState>>, headers: HeaderMap)
         "version": crate::config::APP_VERSION,
         "build": crate::config::APP_BUILD,
         "uptime": state.started.elapsed().as_secs(),
-        "requests": state.logs.total()
+        "requests": state.logs.total(),
+        "tunnel": crate::net::cloudflared::verify(cfg_port).await
+            .map(|found| json!({ "url": found.url, "port": found.port, "link": format!("{}/v1", found.url) }))
+            .unwrap_or(Value::Null)
     }))
     .into_response()
 }
@@ -589,9 +611,12 @@ async fn store_account(state: &BridgeState, cookie: &str) -> Result<String, Stri
         let mut pool = state.pool.write().await;
         pool.push(ready);
     }
-    auth::rewrite_accounts(std::path::Path::new(crate::support::consts::DATA_FILE), &state.pool)
-        .await
-        .map_err(|err| err.to_string())?;
+    auth::rewrite_accounts(
+        std::path::Path::new(crate::support::consts::DATA_FILE),
+        &state.pool,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
     Ok(label)
 }
 
