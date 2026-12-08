@@ -121,7 +121,7 @@ impl Account {
         *self.token.lock().unwrap() = Some((token, expires));
     }
 
-    fn drop_token(&self) {
+    pub(crate) fn drop_token(&self) {
         *self.token.lock().unwrap() = None;
     }
 }
@@ -167,7 +167,7 @@ impl Client {
         crate::net::pick(&self.proxies, slot).map(|proxy| proxy.url.clone())
     }
 
-    fn base_headers(&self, json_body: bool) -> HeaderMap {
+    pub(crate) fn base_headers(&self, json_body: bool) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US"));
@@ -177,7 +177,7 @@ impl Client {
         headers
     }
 
-    fn app_headers(&self, account: &Account, headers: &mut HeaderMap) {
+    pub(crate) fn app_headers(&self, account: &Account, headers: &mut HeaderMap) {
         if let Ok(value) = HeaderValue::from_str(&APP_VERSION) {
             headers.insert("X-App-Version", value);
         }

@@ -21,9 +21,10 @@ use crate::admin::api::outcome_status;
 use crate::admin::keys::{Ledger, Outcome};
 use crate::admin::logs::{Entry, Logs};
 use crate::bridge::anthropic;
+use crate::bridge::media::Media;
 use crate::bridge::openai;
 use crate::support::log::clean_text;
-use crate::today::chat::{common_prefix, is_echo, pick_answer, pick_latest};
+use crate::today::chat::{answers, common_prefix, is_echo, pick_latest};
 use crate::today::client::Account;
 use crate::today::Client;
 
@@ -40,6 +41,7 @@ pub struct BridgeState {
     cursor: AtomicUsize,
     sticky: Mutex<HashMap<String, (usize, u64)>>,
     pub pending: Mutex<Option<String>>,
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl BridgeState {
@@ -64,6 +66,7 @@ impl BridgeState {
             cursor: AtomicUsize::new(0),
             sticky: Mutex::new(HashMap::new()),
             pending: Mutex::new(None),
+            gates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -131,6 +134,11 @@ impl BridgeState {
         out
     }
 
+    pub fn gate(&self, uid: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut table = self.gates.lock().unwrap();
+        table.entry(uid.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
     pub async fn pick_account(&self, secret: &str, skip: &[String]) -> Option<Arc<Account>> {
         let pool = self.pool.read().await;
         let total = pool.len();
@@ -195,6 +203,7 @@ async fn health(State(state): State<Arc<BridgeState>>) -> impl IntoResponse {
         "status": "ok",
         "service": "todaybridge",
         "version": crate::config::APP_VERSION,
+        "build": crate::config::APP_BUILD,
         "uptime": state.started.elapsed().as_secs(),
         "accounts": pool.len(),
         "usable": usable,
@@ -301,6 +310,7 @@ fn start_turn(
     state: Arc<BridgeState>,
     secret: String,
     prompt: String,
+    media: Vec<Media>,
     model: String,
     label: Arc<Mutex<String>>,
     used: Arc<Mutex<String>>,
@@ -309,20 +319,25 @@ fn start_turn(
     tokio::spawn(async move {
         let mut skip: Vec<String> = Vec::new();
         let mut account: Option<Arc<Account>> = None;
+        let mut held: Option<tokio::sync::OwnedMutexGuard<()>> = None;
         let mut last = String::from("no account was available for this turn");
         for _ in 0..3 {
             let Some(candidate) = state.pick_account(&secret, &skip).await else {
                 break;
             };
             let name = candidate.masked();
+            let gate = state.gate(&candidate.uid);
+            let hold = gate.lock_owned().await;
             match state.client.prepare(&candidate, &model).await {
                 Ok(effective) => {
                     used.lock().unwrap().clone_from(&effective);
                     label.lock().unwrap().clone_from(&name);
                     account = Some(candidate);
+                    held = Some(hold);
                     break;
                 }
                 Err(err) => {
+                    drop(hold);
                     if err.is_denied() {
                         let _ = tx.send(TurnEvent::Failed(DENIED_TAG.to_string() + &err.to_string())).await;
                         return;
@@ -342,8 +357,20 @@ fn start_turn(
             let _ = tx.send(TurnEvent::Failed(message)).await;
             return;
         };
+        let _guard = held;
         let seen: Vec<String> = Vec::new();
-        let turn = match state.client.send(&account, &prompt, None).await {
+        let mut uploads: Vec<Value> = Vec::new();
+        for item in &media {
+            match state.client.upload(&account, item).await {
+                Ok(file) => uploads.push(file),
+                Err(err) => {
+                    account.cool_down(20);
+                    let _ = tx.send(TurnEvent::Failed(err.to_string())).await;
+                    return;
+                }
+            }
+        }
+        let turn = match state.client.send_with(&account, &prompt, None, &uploads).await {
             Ok(turn) => turn,
             Err(err) => {
                 account.cool_down(30);
@@ -371,6 +398,8 @@ fn start_turn(
             }
         }
         let mut misses = 0u32;
+        let mut stable = 0u32;
+        let mut quiet = Instant::now();
         let mut sent_reasoning = false;
         loop {
             match state
@@ -379,22 +408,41 @@ fn start_turn(
                 .await
             {
                 Ok(items) => {
-                    if let Some(message) = pick_answer(&items, &turn, &seen) {
-                        if is_echo(&message.text(), &prompt) {
+                    let pieces = answers(&items, &turn);
+                    if !pieces.is_empty() {
+                        let mut text = String::new();
+                        for piece in &pieces {
+                            let part = piece.text();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if !text.is_empty() {
+                                text.push_str("\n\n");
+                            }
+                            text.push_str(&part);
+                        }
+                        if is_echo(&text, &prompt) {
                             misses = 0;
                             tokio::time::sleep(interval).await;
                             continue;
                         }
-                        if !sent_reasoning {
-                            let reasoning = message.reasoning_text();
-                            if !reasoning.is_empty()
-                                && tx.send(TurnEvent::Reasoning(reasoning)).await.is_err()
-                            {
+                        let mut reasoning = String::new();
+                        for piece in &pieces {
+                            let part = piece.reasoning_text();
+                            if !part.is_empty() {
+                                if !reasoning.is_empty() {
+                                    reasoning.push('\n');
+                                }
+                                reasoning.push_str(&part);
+                            }
+                        }
+                        if !sent_reasoning && !reasoning.is_empty() {
+                            if tx.send(TurnEvent::Reasoning(reasoning)).await.is_err() {
                                 return;
                             }
-                            sent_reasoning = true;
                         }
-                        let text = message.text();
+                        sent_reasoning = true;
+                        let changed = text != last;
                         let common = common_prefix(&last, &text);
                         if text.len() > common {
                             if tx
@@ -405,8 +453,13 @@ fn start_turn(
                                 return;
                             }
                         }
-                        last = text;
-                        if message.is_complete() && !last.is_empty() {
+                        last = text.clone();
+                        let closed = pieces.iter().any(|piece| piece.is_complete());
+                        stable = if changed { 0 } else { stable + 1 };
+                        if changed {
+                            quiet = Instant::now();
+                        }
+                        if closed && !last.is_empty() && quiet.elapsed() >= Duration::from_millis(2000) {
                             let _ = state.keys.spend(&secret, prompt_cost + estimate_tokens(&last)).await;
                             let _ = tx.send(TurnEvent::Done(last)).await;
                             return;
@@ -570,6 +623,7 @@ async fn chat_completions(
         state.clone(),
         secret,
         request.prompt.clone(),
+        request.media.clone(),
         model.clone(),
         label.clone(),
         used.clone(),
@@ -711,6 +765,7 @@ async fn messages(
         state.clone(),
         secret,
         request.prompt.clone(),
+        request.media.clone(),
         model.clone(),
         label.clone(),
         used.clone(),

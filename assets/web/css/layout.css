@@ -940,3 +940,11 @@ button { font-family: inherit; }
 .msg-err .msg-body {
   color: #ff8f8f;
 }
+
+.rail-build {
+  margin-top: 8px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.32);
+  text-align: center;
+}

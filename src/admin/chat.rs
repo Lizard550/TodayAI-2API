@@ -29,6 +29,13 @@ pub async fn models(state: Arc<BridgeState>) -> Response {
 }
 
 pub async fn send(state: Arc<BridgeState>, body: Value) -> Response {
+    if state.pool.read().await.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "message": "no account is loaded, add one on the Accounts page" } })),
+        )
+            .into_response();
+    }
     let Some(secret) = first_active(&state).await else {
         return (
             StatusCode::BAD_REQUEST,

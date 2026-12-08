@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use crate::bridge::media::{self, Media};
 use crate::bridge::prompt::{compose, extract_text, Message};
 use crate::support::error::{AppError, AppResult};
 
@@ -7,6 +8,7 @@ pub struct ChatRequest {
     pub model: String,
     pub prompt: String,
     pub stream: bool,
+    pub media: Vec<Media>,
 }
 
 pub fn parse(body: &Value) -> AppResult<ChatRequest> {
@@ -16,9 +18,11 @@ pub fn parse(body: &Value) -> AppResult<ChatRequest> {
         .ok_or_else(|| AppError::upstream(String::from("the request carries no messages array")))?;
     let mut system: Option<String> = None;
     let mut turns: Vec<Message> = Vec::new();
+    let mut media: Vec<Media> = Vec::new();
     for entry in messages {
         let role = entry.get("role").and_then(Value::as_str).unwrap_or("user");
-        let text = extract_text(entry.get("content").unwrap_or(&Value::Null));
+        let content = entry.get("content").unwrap_or(&Value::Null);
+        let text = extract_text(content);
         if role == "system" || role == "developer" {
             match &mut system {
                 Some(existing) => {
@@ -34,6 +38,10 @@ pub fn parse(body: &Value) -> AppResult<ChatRequest> {
             "tool" | "function" => "user",
             _ => "user",
         };
+        let found = media::collect(content);
+        if !found.is_empty() {
+            media = found;
+        }
         turns.push(Message {
             role: role.to_string(),
             text,
@@ -60,6 +68,7 @@ pub fn parse(body: &Value) -> AppResult<ChatRequest> {
         model,
         prompt,
         stream,
+        media,
     })
 }
 
